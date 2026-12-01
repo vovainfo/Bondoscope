@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <domain-config>
+        <domain>iss.moex.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- Russian Trusted Root CA from https://www.gosuslugi.ru/crt -->
+            <certificates src="@raw/russian_trusted_root_ca" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

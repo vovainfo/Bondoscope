@@ -26,6 +26,7 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state = _state.asStateFlow()
     val installedVersion = github.installedVersion
+    val diagnostics = (app as BondApplication).issDiagnostics.entries
 
     fun check() {
         if (_state.value == UpdateState.Checking || _state.value is UpdateState.Downloading) return

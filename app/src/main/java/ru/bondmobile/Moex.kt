@@ -1,10 +1,12 @@
 package ru.bondmobile
 
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -27,10 +29,10 @@ internal data class PlacementBoard(
     val lastHistoryDate: String?
 )
 
-class Moex {
-    suspend fun search(text: String): List<Bond> {
+class Moex(private val recordFailure: (String) -> Unit = {}) {
+    suspend fun search(text: String): List<Bond> = logIssFailures("search") {
         val query = text.trim()
-        return table(request("/securities.json", "q" to query, "iss.only" to "securities"), "securities")
+        table(request("/securities.json", "q" to query, "iss.only" to "securities"), "securities")
             .filter { (it.str("group") == "stock_bonds" || it.str("type")?.contains("bond", true) == true) }
             .mapNotNull { row ->
                 val isin = row.str("isin")?.takeIf(isinPattern::matches) ?: return@mapNotNull null
@@ -40,7 +42,7 @@ class Moex {
             .take(20)
     }
 
-    suspend fun describe(original: Bond): Bond {
+    suspend fun describe(original: Bond): Bond = logIssFailures("description") {
         val raw = request("/securities/${segment(original.secid)}.json", "iss.only" to "description,boards")
         val description = table(raw, "description").mapNotNull { row ->
             row.str("name")?.uppercase(Locale.ROOT)?.let { it to row.str("value") }
@@ -50,14 +52,16 @@ class Moex {
             ?: boards.firstOrNull { it.str("boardid") == original.board }
             ?: boards.firstOrNull { it.str("is_traded") == "1" }
         if (description.isEmpty() || (boards.isEmpty() && description["GROUP"] != "stock_bonds")) {
-            throw IOException("Выпуск облигаций не найден на Мосбирже")
+            throw IssResponseException("Выпуск облигаций не найден на Мосбирже")
         }
         val resolvedIsin = description["ISIN"]
-        if (resolvedIsin != null && resolvedIsin != original.isin) throw IOException("ISIN выпуска не совпадает")
+        if (resolvedIsin != null && resolvedIsin != original.isin) {
+            throw IssResponseException("ISIN выпуска не совпадает")
+        }
         val today = marketToday()
         val status = readDefaultStatus(original, description["HASDEFAULT"], description["HASTECHNICALDEFAULT"], today)
         val nominal = description["FACEVALUE"]?.decimalOrNull()?.toPlainString()
-        return original.copy(
+        original.copy(
             secid = description["SECID"] ?: original.secid,
             name = description["SHORTNAME"] ?: description["NAME"] ?: original.name,
             board = primary?.str("boardid") ?: original.board,
@@ -83,10 +87,12 @@ class Moex {
         }
 
     suspend fun placementDate(bond: Bond): LocalDate? = coroutineScope {
-        suspend fun placementDetails(secid: String) = request(
-            "/securities/${segment(secid)}.json", "iss.only" to "description,boards",
-            "description.columns" to "name,value", "boards.columns" to "secid,engine,market,boardid,title,history_from,history_till"
-        )
+        suspend fun placementDetails(secid: String) = logIssFailures("placement boards") {
+            request(
+                "/securities/${segment(secid)}.json", "iss.only" to "description,boards",
+                "description.columns" to "name,value", "boards.columns" to "secid,engine,market,boardid,title,history_from,history_till"
+            )
+        }
 
         val original = placementDetails(bond.secid)
         val raw = if (bond.secid == bond.isin && table(original, "description").isEmpty()) {
@@ -104,7 +110,9 @@ class Moex {
                     board.lastHistoryDate?.let { add("till" to it) }
                     add("history.columns" to "SECID,BOARDID,TRADEDATE,NUMTRADES")
                 }
-                decodePlacementTradeDate(pages(path, "history", *window.toTypedArray()), board)
+                logIssFailures("placement history") {
+                    decodePlacementTradeDate(pages(path, "history", *window.toTypedArray()), board)
+                }
             }
         }.awaitAll().filterNotNull().minOrNull()
     }
@@ -130,8 +138,8 @@ class Moex {
         .mapNotNull { it.str("TRADEDATE").asDate() }
         .minOrNull()?.let(LocalDate::parse)
 
-    suspend fun current(bond: Bond): Pair<Bond, Quote?> {
-        val board = bond.board ?: return bond to null
+    suspend fun current(bond: Bond): Pair<Bond, Quote?> = logIssFailures("current quote") {
+        val board = bond.board ?: return@logIssFailures bond to null
         val raw = request(
             "/engines/stock/markets/bonds/boards/${segment(board)}/securities/${segment(bond.secid)}.json",
             "iss.only" to "securities,marketdata"
@@ -154,16 +162,16 @@ class Moex {
         val quote = if (date == now && last != null) {
             Quote(bond.isin, now, last, nominal, security?.number("ACCRUEDINT"))
         } else null
-        return updated to quote
+        updated to quote
     }
 
     suspend fun calendar(bond: Bond): BondCalendar = coroutineScope {
         val path = "/securities/${bond.isin}/bondization.json"
         val alternative = "/statistics/engines/stock/markets/bonds/bondization/${bond.isin}.json"
         suspend fun read(block: String): List<JSONObject>? = try {
-            pages(path, block)
-        } catch (_: MissingIssTable) {
-            try { pages(alternative, block) } catch (_: IOException) { null }
+            logIssFailures(block) {
+                try { pages(path, block) } catch (_: MissingIssTable) { pages(alternative, block) }
+            }
         } catch (_: IOException) {
             null
         }
@@ -232,11 +240,11 @@ class Moex {
         return (coupons + principal + listOfNotNull(inferredMaturity)).distinctBy { it.id }
     }
 
-    suspend fun history(bond: Bond, from: LocalDate, till: LocalDate): List<Quote> {
+    suspend fun history(bond: Bond, from: LocalDate, till: LocalDate): List<Quote> = logIssFailures("history") {
         val market = "/history/engines/stock/markets/bonds"
         val path = "$market/securities/${segment(bond.secid)}.json"
         val rows = pages(path, "history", "from" to from.toString(), "till" to till.toString())
-        return rows.groupBy { it.str("TRADEDATE") }.mapNotNull { (rawDate, candidates) ->
+        rows.groupBy { it.str("TRADEDATE") }.mapNotNull { (rawDate, candidates) ->
             val date = rawDate.asDate() ?: return@mapNotNull null
             val priced = candidates.filter { it.cleanPrice() != null }
             val row = priced.firstOrNull { it.str("BOARDID") == bond.board }
@@ -259,7 +267,7 @@ class Moex {
             val rows = table(raw, block)
             if (rows.isEmpty()) return accumulated
             val signature = rows.joinToString("|")
-            if (signature == previousPage) throw IOException("Мосбиржа повторила страницу $block")
+            if (signature == previousPage) throw IssResponseException("Мосбиржа повторила страницу $block")
             previousPage = signature
             accumulated += rows
             val cursor = table(raw, "$block.cursor").firstOrNull()
@@ -267,9 +275,20 @@ class Moex {
             val next = start + rows.size
             if (total != null && next >= total) return accumulated
             if (total == null && block != "history" && rows.size < 100) return accumulated
-            if (next > 120_000) throw IOException("Слишком большой ответ Мосбиржи")
+            if (next > 120_000) throw IssResponseException("Слишком большой ответ Мосбиржи")
             start = next
         }
+    }
+
+    private inline fun <T> logIssFailures(operation: String, action: () -> T): T = try {
+        action()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        val message = "$operation: ${issFailureReason(error)}"
+        Log.w("BondoscopeISS", message)
+        recordFailure(message)
+        throw error
     }
 
     private suspend fun request(path: String, vararg params: Pair<String, String>): Any {
@@ -282,7 +301,8 @@ class Moex {
         connection.readTimeout = 12_000
         connection.setRequestProperty("Accept", "application/json")
         try {
-            if (connection.responseCode != 200) throw IOException("Мосбиржа ответила HTTP ${connection.responseCode}")
+            val status = connection.responseCode
+            if (status != 200) throw IssResponseException("Мосбиржа ответила HTTP $status")
             return connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONTokener(it.readText()).nextValue() }
         } finally {
             connection.disconnect()
@@ -342,4 +362,11 @@ class Moex {
     }
 }
 
-private class MissingIssTable(block: String) : IOException("Мосбиржа не вернула таблицу $block")
+internal fun issFailureReason(error: Exception): String = when (error) {
+    is IssResponseException -> error.message.orEmpty()
+    else -> generateSequence<Throwable>(error) { it.cause }
+        .take(8).joinToString(" -> ") { it.javaClass.simpleName }
+}
+
+private open class IssResponseException(message: String) : IOException(message)
+private class MissingIssTable(block: String) : IssResponseException("Мосбиржа не вернула таблицу $block")

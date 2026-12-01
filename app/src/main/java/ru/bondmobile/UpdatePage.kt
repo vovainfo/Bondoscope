@@ -1,21 +1,26 @@
 package ru.bondmobile
 
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,6 +34,7 @@ internal fun UpdatePage(model: UpdateViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     var showPermission by rememberSaveable { mutableStateOf(false) }
     var installError by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
 
     fun openInstaller() {
         val ready = model.state.value as? UpdateState.Ready ?: return
@@ -50,6 +56,14 @@ internal fun UpdatePage(model: UpdateViewModel) {
 
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (context.packageManager.canRequestPackageInstalls()) openInstaller()
+    }
+
+    if (showDiagnostics) {
+        val entries by model.diagnostics.collectAsStateWithLifecycle()
+        val back = { showDiagnostics = false }
+        BackHandler(onBack = back)
+        IssDiagnosticsPage(entries, back)
+        return
     }
 
     PageList {
@@ -98,6 +112,7 @@ internal fun UpdatePage(model: UpdateViewModel) {
                 }
             }
         }
+        item { OutlinedButton(onClick = { showDiagnostics = true }) { Text("Диагностика") } }
     }
 
     if (showPermission) {
@@ -116,5 +131,27 @@ internal fun UpdatePage(model: UpdateViewModel) {
             },
             dismissButton = { TextButton(onClick = { showPermission = false }) { Text("Отмена") } }
         )
+    }
+}
+
+@Composable
+private fun IssDiagnosticsPage(entries: List<String>, back: () -> Unit) {
+    val context = LocalContext.current
+    var copied by remember(entries) { mutableStateOf(false) }
+    PageList {
+        item { PageHeader("Диагностика", "Ошибки загрузки данных Мосбиржи", back = back) }
+        if (entries.isEmpty()) {
+            item { Sheet { Text("Ошибок пока нет", color = Muted) } }
+        } else {
+            item {
+                Button(onClick = {
+                    context.getSystemService(ClipboardManager::class.java)?.let { clipboard ->
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Диагностика Бондоскопа", entries.joinToString("\n")))
+                        copied = true
+                    }
+                }) { Text(if (copied) "Скопировано" else "Скопировать") }
+            }
+            items(entries) { entry -> Sheet { Text(entry, style = MaterialTheme.typography.bodyMedium) } }
+        }
     }
 }

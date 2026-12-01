@@ -105,12 +105,16 @@ internal val migrateOfferDetails = object : Migration(4, 5) {
 }
 
 class BondApplication : Application() {
+    internal val issDiagnostics by lazy {
+        IssDiagnosticLog(getSharedPreferences("iss-diagnostics", Context.MODE_PRIVATE))
+    }
+
     val repository by lazy {
         PortfolioRepository(Room.databaseBuilder(this, BondDatabase::class.java, "portfolio.db")
             .addMigrations(migratePortfolios, migrateDefaultStatus, migrateOffers, migrateOfferDetails)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) = seedDefaultPortfolio(db)
-            }).build())
+            }).build(), Moex(issDiagnostics::record))
     }
 
     override fun onCreate() {
