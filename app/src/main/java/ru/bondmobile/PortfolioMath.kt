@@ -98,24 +98,20 @@ data class PortfolioPriceChange(
     val comparablePositions = issues.count { it.amount != null }
     val amount = issues.mapNotNull { it.amount }.takeIf { it.isNotEmpty() }?.sumOf { it }
 
-    internal fun sortedIssues(sort: PeriodChangeSort): List<IssuePriceChange> =
-        issues.sortedByAbsoluteChange(sort.value)
+    internal fun sortedIssues(sort: PriceChangeSort): List<IssuePriceChange> =
+        issues.sortedWith(compareBy<IssuePriceChange, BigDecimal?>(nullsLast(reverseOrder())) { sort.value(it)?.abs() }
+            .thenBy { it.bond.name }.thenBy { it.bond.isin })
 }
 
-internal enum class PeriodChangeSort(val label: String, val value: (IssuePriceChange) -> BigDecimal?) {
+internal enum class PriceChangeSort(val label: String, val value: (IssuePriceChange) -> BigDecimal?) {
     PERCENTAGE_POINTS("По п.п.", IssuePriceChange::percentagePoints),
     RUBLES("По рублям", IssuePriceChange::amount)
 }
-
-private fun List<IssuePriceChange>.sortedByAbsoluteChange(value: (IssuePriceChange) -> BigDecimal?): List<IssuePriceChange> =
-    sortedWith(compareBy<IssuePriceChange, BigDecimal?>(nullsLast(reverseOrder())) { value(it)?.abs() }
-        .thenBy { it.bond.name }.thenBy { it.bond.isin })
 
 data class IssuePriceChange(
     val bond: Bond,
     val previousPrice: BigDecimal?,
     val price: BigDecimal?,
-    val percent: BigDecimal?,
     val percentagePoints: BigDecimal?,
     val previousNominal: BigDecimal?,
     val nominal: BigDecimal?,
@@ -452,9 +448,6 @@ class PortfolioMath(private val portfolio: Portfolio) {
             val percentagePoints = old.price?.takeIf { old.quoteDate != new.quoteDate }?.let { base ->
                 new.price?.minus(base)
             }
-            val percent = old.price?.takeIf { it.signum() > 0 }?.let { base ->
-                percentagePoints?.movePointRight(2)?.divide(base, 12, RoundingMode.HALF_UP)
-            }
             val oldAmount = if (subtractNominal) old.premiumAmount else old.cleanAmount
             val newAmount = if (subtractNominal) new.premiumAmount else new.cleanAmount
             val amount = if (oldAmount != null && newAmount != null && !old.priceIsEstimated && !new.priceIsEstimated)
@@ -462,11 +455,10 @@ class PortfolioMath(private val portfolio: Portfolio) {
             val principal = payments[isin].orEmpty().filter {
                 it.affectsNominal && it.date > start && it.date <= end
             }.sortedBy { it.date }
-            IssuePriceChange(bond, old.price, new.price, percent, percentagePoints, old.nominal, new.nominal,
+            IssuePriceChange(bond, old.price, new.price, percentagePoints, old.nominal, new.nominal,
                 old.quantity, new.quantity, amount, principal)
         }
-        return PortfolioPriceChange(current.date, previous.date,
-            if (subtractNominal) issues.sortedByAbsoluteChange(IssuePriceChange::percent) else issues)
+        return PortfolioPriceChange(current.date, previous.date, issues)
     }
 
     private fun cleanPosition(

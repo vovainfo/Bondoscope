@@ -549,12 +549,12 @@ class PortfolioTest {
         assertEquals(day(friday.date), period.previousDate)
         assertEquals(latest.date, period.date)
         assertMoney("-100", period.amount)
-        val byPoints = period.sortedIssues(PeriodChangeSort.PERCENTAGE_POINTS)
+        val byPoints = period.sortedIssues(PriceChangeSort.PERCENTAGE_POINTS)
         assertEquals(listOf(noNominal.isin, isin, noAccrued.isin, amortizing.isin, noQuote.isin),
             byPoints.map { it.bond.isin })
         assertMoney("-12", byPoints.first().percentagePoints)
         assertNull(byPoints.last().percentagePoints)
-        val byRubles = period.sortedIssues(PeriodChangeSort.RUBLES)
+        val byRubles = period.sortedIssues(PriceChangeSort.RUBLES)
         assertEquals(listOf(amortizing.isin, isin, noAccrued.isin, noQuote.isin, noNominal.isin),
             byRubles.map { it.bond.isin })
         assertNull(byRubles.last().amount)
@@ -567,13 +567,15 @@ class PortfolioTest {
         assertEquals(day(sunday.date), change.date)
         assertMoney("100", change.amount)
         assertEquals(3, change.comparablePositions)
-        assertEquals(listOf(noNominal.isin, isin, noAccrued.isin, amortizing.isin, noQuote.isin),
-            change.issues.map { it.bond.isin })
-        assertMoney("-15", change.issues.first().percent)
-        assertNull(change.issues.first().amount)
-        assertNull(change.issues.last().percent)
+        val dailyByPoints = change.sortedIssues(PriceChangeSort.PERCENTAGE_POINTS)
+        assertEquals(byPoints.map { it.bond.isin }, dailyByPoints.map { it.bond.isin })
+        assertMoney("-12", dailyByPoints.first().percentagePoints)
+        assertNull(dailyByPoints.first().amount)
+        assertNull(dailyByPoints.last().percentagePoints)
+        assertEquals(listOf(isin, amortizing.isin, noAccrued.isin, noQuote.isin, noNominal.isin),
+            change.sortedIssues(PriceChangeSort.RUBLES).map { it.bond.isin })
         val amortizingChange = change.issues.single { it.bond == amortizing }
-        assertMoney("0", amortizingChange.percent)
+        assertMoney("0", amortizingChange.percentagePoints)
         assertMoney("40", amortizingChange.amount)
         assertMoney("1000", amortizingChange.previousNominal)
         assertMoney("800", amortizingChange.nominal)
@@ -582,7 +584,7 @@ class PortfolioTest {
         val unquotedChange = PortfolioMath(unquotedAmortization).overview(day(sunday.date))
             .premiumChange?.issues?.single { it.bond == amortizing }
         assertNull(requireNotNull(unquotedChange).amount)
-        assertNull(unquotedChange.percent)
+        assertNull(unquotedChange.percentagePoints)
         assertEquals(listOf(amortization), unquotedChange.principalEvents)
         assertNull(math.overview(day("2026-11-20")).premiumChange)
         assertNull(math.overview(day("2026-11-30")).premiumChange)

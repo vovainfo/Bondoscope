@@ -55,7 +55,7 @@ private enum class Page(val label: String, val icon: Symbol) {
 private fun BondApp(model: PortfolioViewModel, updates: UpdateViewModel) {
     val context = LocalContext.current
     val data by model.dashboard.collectAsStateWithLifecycle()
-    val busy by model.busy.collectAsStateWithLifecycle()
+    val quoteRefreshProgress by model.quoteRefreshProgress.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     val preview by model.preview.collectAsStateWithLifecycle()
     val snackbars = remember { SnackbarHostState() }
@@ -107,10 +107,10 @@ private fun BondApp(model: PortfolioViewModel, updates: UpdateViewModel) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             val bond = data.bondsByIsin[details]
             if (bond != null) {
-                BondDetails(data, bond, busy, { details = null }, { model.refresh(bond.isin) },
+                BondDetails(data, bond, quoteRefreshProgress, { details = null }, { model.refresh(bond.isin) },
                     { editor = TradeDraft(bond, null) }, { editor = TradeDraft(bond, it) })
             } else when (page) {
-                Page.PORTFOLIO -> PortfolioPage(data, busy, { model.refresh() },
+                Page.PORTFOLIO -> PortfolioPage(data, quoteRefreshProgress, { model.refresh() },
                     { editor = TradeDraft() }, { details = it }, { page = Page.PAYMENTS }, scopePicker,
                     positionSort, positionsAscending, { positionSort = it }, { positionsAscending = !positionsAscending })
                 Page.TRADES -> TradesPage(data, { editor = TradeDraft() }, { trade ->

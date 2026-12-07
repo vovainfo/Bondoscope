@@ -102,10 +102,8 @@ internal fun ResultDetailsDialog(exclusions: List<ResultExclusion>?, day: LocalD
 internal fun PriceChangeDialog(
     change: PortfolioPriceChange?, forPeriod: Boolean, close: () -> Unit, openBond: (String) -> Unit
 ) {
-    var sort by rememberSaveable { mutableStateOf(PeriodChangeSort.PERCENTAGE_POINTS) }
-    val issues = remember(change, forPeriod, sort) {
-        if (forPeriod) change?.sortedIssues(sort).orEmpty() else change?.issues.orEmpty()
-    }
+    var sort by rememberSaveable { mutableStateOf(PriceChangeSort.PERCENTAGE_POINTS) }
+    val issues = remember(change, sort) { change?.sortedIssues(sort).orEmpty() }
     AlertDialog(
         onDismissRequest = close,
         title = { Text(if (forPeriod) "Изменение за период" else "Изменение по выпускам") },
@@ -126,18 +124,18 @@ internal fun PriceChangeDialog(
                             Text("Сравнение по ${change.comparablePositions} из ${change.issues.size} позиций", color = Muted)
                         }
                     }
-                    if (forPeriod && issues.isNotEmpty()) item {
+                    if (issues.isNotEmpty()) item {
                         Text("Сортировка по модулю", color = Muted, style = MaterialTheme.typography.bodySmall)
                         Row(Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PeriodChangeSort.entries.forEach { option ->
+                            PriceChangeSort.entries.forEach { option ->
                                 FilterChip(sort == option, { sort = option }, { Text(option.label, maxLines = 1) })
                             }
                         }
                     }
                     if (issues.isEmpty()) item { Text("На эти даты нет открытых позиций", color = Muted) }
                     items(issues, key = { it.bond.isin }) { issue ->
-                        IssuePriceChangeRow(issue, forPeriod) { openBond(issue.bond.isin) }
+                        IssuePriceChangeRow(issue) { openBond(issue.bond.isin) }
                         HorizontalDivider(color = Divider)
                     }
                 }
@@ -148,10 +146,8 @@ internal fun PriceChangeDialog(
 }
 
 @Composable
-private fun IssuePriceChangeRow(issue: IssuePriceChange, forPeriod: Boolean, openBond: () -> Unit) {
-    val change = if (forPeriod) issue.percentagePoints else issue.percent
-    val displayedChange = change?.setScale(4, RoundingMode.HALF_UP)
-    val unit = if (forPeriod) "п.п." else "%"
+private fun IssuePriceChangeRow(issue: IssuePriceChange, openBond: () -> Unit) {
+    val displayedChange = issue.percentagePoints?.setScale(4, RoundingMode.HALF_UP)
     val before = issue.previousPrice?.let { "${decimalLabel(it.toPlainString())} %" } ?: "—"
     val after = issue.price?.let { "${decimalLabel(it.toPlainString())} %" } ?: "—"
     Column(Modifier.fillMaxWidth().clickable(onClick = openBond).padding(vertical = 10.dp),
@@ -159,12 +155,11 @@ private fun IssuePriceChangeRow(issue: IssuePriceChange, forPeriod: Boolean, ope
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(issue.bond.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Text(displayedChange?.let { "${signedLabel(it) { value -> decimalLabel(value.toPlainString()) }} $unit" } ?: "—",
+            Text(displayedChange?.let { "${signedLabel(it) { value -> decimalLabel(value.toPlainString()) }} п.п." } ?: "—",
                 color = displayedChange?.let { changeColor(it) } ?: Muted, fontWeight = FontWeight.SemiBold)
             Glyph(Symbol.NEXT, color = Forest)
         }
-        val prices = if (change == null && issue.previousPrice != null && issue.price != null &&
-            (forPeriod || issue.previousPrice.signum() == 1))
+        val prices = if (issue.percentagePoints == null && issue.previousPrice != null && issue.price != null)
             "Нет новой котировки для расчёта изменения цены" else "Чистая цена · $before → $after"
         Text(prices, color = Muted, style = MaterialTheme.typography.bodySmall)
         val amount = issue.amount?.setScale(2, RoundingMode.HALF_UP)

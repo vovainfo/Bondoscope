@@ -131,8 +131,10 @@ fun Glyph(symbol: Symbol, modifier: Modifier = Modifier, color: Color = androidx
 }
 
 @Composable
-fun PageHeader(title: String, subtitle: String, busy: Boolean = false, refresh: (() -> Unit)? = null,
-               back: (() -> Unit)? = null) {
+internal fun PageHeader(
+    title: String, subtitle: String, refreshProgress: QuoteRefreshProgress? = null,
+    refresh: (() -> Unit)? = null, back: (() -> Unit)? = null
+) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (back != null) {
             IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Назад" }) {
@@ -145,11 +147,17 @@ fun PageHeader(title: String, subtitle: String, busy: Boolean = false, refresh: 
                 Text(subtitle, color = Muted, style = MaterialTheme.typography.bodyMedium)
             }
             if (refresh != null) {
-                IconButton(onClick = refresh, enabled = !busy, modifier = Modifier.background(Mint, CircleShape)
+                IconButton(onClick = refresh, enabled = refreshProgress == null, modifier = Modifier.background(Mint, CircleShape)
                     .semantics { contentDescription = "Обновить данные" }) { Glyph(Symbol.REFRESH, color = Forest) }
             }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 5.dp))
+        if (refreshProgress != null) {
+            val status = if (refreshProgress.total == 0) "Подготовка обновления…"
+                else "Обработано ${refreshProgress.completed} из ${refreshProgress.total}"
+            val label = refreshProgress.stage?.let { "$status · ${it.label}" } ?: status
+            Text(label, color = Muted, style = MaterialTheme.typography.bodySmall)
+            LinearProgressIndicator(progress = { refreshProgress.fraction }, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 

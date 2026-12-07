@@ -135,6 +135,26 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
 
 data class BondSearch(val matches: List<Bond>, val offline: Boolean)
 
+internal enum class QuoteRefreshStage(val label: String) {
+    DESCRIPTION("Карточка выпуска"),
+    MARKET_DATA("Котировки и календарь"),
+    SAVING("Сохранение данных")
+}
+
+internal data class QuoteRefreshProgress(
+    val completed: Int = 0,
+    val total: Int = 0,
+    val stage: QuoteRefreshStage? = null
+) {
+    val fraction: Float
+        get() {
+            if (total == 0) return 0f
+            val stagesPerIssue = QuoteRefreshStage.entries.size
+            val completedStages = completed * stagesPerIssue + (stage?.ordinal ?: 0)
+            return completedStages.toFloat() / (total * stagesPerIssue)
+        }
+}
+
 class PortfolioRepository(private val database: BondDatabase, private val moex: Moex = Moex()) {
     private val dao = database.portfolio()
     private val refreshLock = Mutex()
@@ -228,15 +248,27 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
         dao.writeQuotes(imported.quotes.filter { (it.isin to it.date) !in quoteKeys })
     }
 
-    suspend fun refresh(onlyIsin: String? = null): List<String> = withContext(Dispatchers.IO) {
+    internal suspend fun refresh(
+        onlyIsin: String? = null,
+        onProgress: (QuoteRefreshProgress) -> Unit = {}
+    ): List<String> = withContext(Dispatchers.IO) {
         refreshLock.withLock {
             val active = dao.trades().groupBy { it.isin }
             val bonds = dao.bonds().filter { it.isin in active && (onlyIsin == null || it.isin == onlyIsin) }
-            bonds.flatMap { original -> refreshBond(original, active.getValue(original.isin)) }
+            val errors = bonds.flatMapIndexed { index, original ->
+                onProgress(QuoteRefreshProgress(index, bonds.size, QuoteRefreshStage.DESCRIPTION))
+                refreshBond(original, active.getValue(original.isin)) { stage ->
+                    onProgress(QuoteRefreshProgress(index, bonds.size, stage))
+                }
+            }
+            onProgress(QuoteRefreshProgress(bonds.size, bonds.size))
+            errors
         }
     }
 
-    private suspend fun refreshBond(original: Bond, trades: List<Trade>): List<String> = supervisorScope {
+    private suspend fun refreshBond(
+        original: Bond, trades: List<Trade>, onStage: (QuoteRefreshStage) -> Unit
+    ): List<String> = supervisorScope {
         val today = marketToday()
         val asOf = System.currentTimeMillis()
         val errors = mutableListOf<String>()
@@ -245,10 +277,12 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
             original
         }
         if (described.currency != null && !described.currency.isRubles()) {
+            onStage(QuoteRefreshStage.SAVING)
             dao.writeBond(described)
             return@supervisorScope listOf("${original.secid} · выпуск в иностранной валюте")
         }
 
+        onStage(QuoteRefreshStage.MARKET_DATA)
         val earliest = LocalDate.parse(trades.minOf { it.date }).minusDays(7).coerceAtLeast(earliestDate)
         val maturity = described.maturity?.let(LocalDate::parse)
         val end = minOf(today, maturity ?: today)
@@ -281,6 +315,7 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
         val offers = calendar?.offers
         if (calendar?.complete != true) errors += "${original.secid} · календарь выплат"
         if (offers == null) errors += "${original.secid} · календарь оферт"
+        onStage(QuoteRefreshStage.SAVING)
         database.withTransaction {
             val date = today.toString()
             val nextOffer = offers?.firstOrNull { it.date >= date }

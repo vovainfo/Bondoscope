@@ -108,7 +108,7 @@ internal fun PageList(content: LazyListScope.() -> Unit) {
 }
 
 @Composable
-internal fun PortfolioPage(data: Dashboard, busy: Boolean, refresh: () -> Unit, add: () -> Unit,
+internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgress?, refresh: () -> Unit, add: () -> Unit,
                   openBond: (String) -> Unit, openPayments: () -> Unit, scopePicker: @Composable () -> Unit,
                   sort: PositionSort, ascending: Boolean, selectSort: (PositionSort) -> Unit, reverseSort: () -> Unit) {
     val total = data.overview
@@ -132,7 +132,7 @@ internal fun PortfolioPage(data: Dashboard, busy: Boolean, refresh: () -> Unit, 
     val calendarDate = data.portfolio.bonds.filter { it.isin in trackedBonds }.minOfOrNull { it.calendarUpdatedAt } ?: 0
     PageList {
         item {
-            PageHeader("Портфель", "Облигации Московской биржи", busy,
+            PageHeader("Портфель", "Облигации Московской биржи", refreshProgress,
                 if (data.portfolio.trades.isNotEmpty()) refresh else null)
         }
         item { scopePicker() }
@@ -547,7 +547,7 @@ private fun PaymentRow(data: Dashboard, payment: Payment) {
 }
 
 @Composable
-fun BondDetails(data: Dashboard, bond: Bond, busy: Boolean, back: () -> Unit, refresh: () -> Unit,
+internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefreshProgress?, back: () -> Unit, refresh: () -> Unit,
                 add: () -> Unit, edit: (Trade) -> Unit) {
     val context = LocalContext.current
     val today = data.today.toString()
@@ -565,7 +565,7 @@ fun BondDetails(data: Dashboard, bond: Bond, busy: Boolean, back: () -> Unit, re
     }
     val offerDate = bond.upcomingOfferDate(today)
     PageList {
-        item { PageHeader(bond.name, "${bond.secid} · ${bond.isin}", busy, refresh, back) }
+        item { PageHeader(bond.name, "${bond.secid} · ${bond.isin}", refreshProgress, refresh, back) }
         item {
             Sheet {
                 InfoRow("В портфеле", "${holding?.quantity ?: 0} шт.")
