@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
@@ -53,7 +54,7 @@ interface PortfolioDao {
     @Query("DELETE FROM payments WHERE id = :id") suspend fun deletePayment(id: String)
 }
 
-@Database(entities = [Bond::class, Trade::class, Payment::class, Quote::class, NamedPortfolio::class], version = 5)
+@Database(entities = [Bond::class, Trade::class, Payment::class, Quote::class, NamedPortfolio::class], version = 6)
 abstract class BondDatabase : RoomDatabase() {
     abstract fun portfolio(): PortfolioDao
 }
@@ -106,6 +107,13 @@ internal val migrateOfferDetails = object : Migration(4, 5) {
     }
 }
 
+internal val migrateDefaultDates = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE bonds ADD COLUMN firstDefaultDate TEXT")
+        db.execSQL("ALTER TABLE payments ADD COLUMN defaultDueDate TEXT")
+    }
+}
+
 class BondApplication : Application() {
     internal val issDiagnostics by lazy {
         IssDiagnosticLog(getSharedPreferences("iss-diagnostics", Context.MODE_PRIVATE))
@@ -113,7 +121,7 @@ class BondApplication : Application() {
 
     val repository by lazy {
         PortfolioRepository(Room.databaseBuilder(this, BondDatabase::class.java, "portfolio.db")
-            .addMigrations(migratePortfolios, migrateDefaultStatus, migrateOffers, migrateOfferDetails)
+            .addMigrations(migratePortfolios, migrateDefaultStatus, migrateOffers, migrateOfferDetails, migrateDefaultDates)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) = seedDefaultPortfolio(db)
             }).build(), Moex(issDiagnostics::record))
@@ -140,6 +148,7 @@ data class BondSearch(val matches: List<Bond>, val offline: Boolean)
 internal enum class QuoteRefreshStage(val label: String) {
     DESCRIPTION("Карточка выпуска"),
     MARKET_DATA("Котировки и календарь"),
+    DEFAULTS("Реестр дефолтов"),
     SAVING("Сохранение данных")
 }
 
@@ -151,9 +160,8 @@ internal data class QuoteRefreshProgress(
     val fraction: Float
         get() {
             if (total == 0) return 0f
-            val steps = total * 2 + 1
-            val completedSteps = completed * 2 + if (stage == QuoteRefreshStage.MARKET_DATA) 1 else 0
-            return completedSteps.toFloat() / steps
+            val current = (stage?.ordinal ?: 0).toFloat() / QuoteRefreshStage.entries.size
+            return (completed + current) / total
         }
 }
 
@@ -161,7 +169,8 @@ private data class BondUpdate(
     val bond: Bond,
     val quotes: List<Quote> = emptyList(),
     val calendar: BondCalendar? = null,
-    val errors: List<String>
+    val errors: List<String>,
+    val issuerId: Long? = null
 )
 
 class PortfolioRepository(private val database: BondDatabase, private val moex: Moex = Moex()) {
@@ -170,6 +179,7 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
     private val progress = MutableStateFlow<QuoteRefreshProgress?>(null)
     internal val quoteRefreshProgress = progress.asStateFlow()
     val portfolio = database.invalidationTracker.createFlow("bonds", "trades", "payments", "quotes", "portfolios")
+        .conflate()
         .map { snapshot() }
 
     suspend fun snapshot(): Portfolio = database.withTransaction {
@@ -265,16 +275,31 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
             try {
                 val active = dao.trades().groupBy { it.isin }
                 val bonds = dao.bonds().filter { it.isin in active && (onlyIsin == null || it.isin == onlyIsin) }
-                val updates = bonds.mapIndexed { index, original ->
-                    progress.value = QuoteRefreshProgress(index, bonds.size, QuoteRefreshStage.DESCRIPTION)
-                    loadBond(original, active.getValue(original.isin)) {
-                        progress.value = QuoteRefreshProgress(index, bonds.size, QuoteRefreshStage.MARKET_DATA)
+                val errors = linkedSetOf<String>()
+                var registry: Result<DefaultRegistry>? = null
+                bonds.forEachIndexed { index, original ->
+                    fun stage(value: QuoteRefreshStage) {
+                        progress.value = QuoteRefreshProgress(index, bonds.size, value)
                     }
+                    stage(QuoteRefreshStage.DESCRIPTION)
+                    val update = loadBond(original, active.getValue(original.isin)) {
+                        stage(QuoteRefreshStage.MARKET_DATA)
+                    }
+                    errors += update.errors
+                    val events = if (update.bond.hasDefaultHistory) {
+                        if (registry == null) {
+                            stage(QuoteRefreshStage.DEFAULTS)
+                            registry = attempt { moex.defaultRegistry(marketToday()) }
+                        }
+                        registry?.getOrNull()?.events(update.issuerId).orEmpty().also {
+                            if (it.isEmpty()) errors += "реестр дефолтов"
+                        }
+                    } else emptyList()
+                    stage(QuoteRefreshStage.SAVING)
+                    database.withTransaction { saveUpdate(update, events) }
                 }
-                progress.value = QuoteRefreshProgress(bonds.size, bonds.size, QuoteRefreshStage.SAVING)
-                // Publish a single portfolio snapshot, keeping all network requests outside the transaction.
-                database.withTransaction { updates.forEach { saveUpdate(it) } }
-                updates.flatMap { it.errors }
+                progress.value = QuoteRefreshProgress(bonds.size, bonds.size)
+                errors.toList()
             } finally {
                 progress.value = null
             }
@@ -287,9 +312,9 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
         val today = marketToday()
         val asOf = System.currentTimeMillis()
         val errors = mutableListOf<String>()
-        val described = attempt { moex.describe(original) }.getOrElse {
+        val (described, issuerId) = attempt { moex.describe(original) }.getOrElse {
             errors += "${original.secid} · карточка и статус выпуска"
-            original
+            BondDescription(original, null)
         }
         if (described.currency != null && !described.currency.isRubles()) {
             return@supervisorScope BondUpdate(described, errors = listOf("${original.secid} · выпуск в иностранной валюте"))
@@ -345,30 +370,36 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
                 ))
             }
         }.values.toList()
-        BondUpdate(record, updatedQuotes, calendar, errors)
+        BondUpdate(record, updatedQuotes, calendar, errors, issuerId)
     }
 
-    private suspend fun saveUpdate(update: BondUpdate) {
+    private suspend fun saveUpdate(update: BondUpdate, events: List<DefaultEvent>) {
         val (record, quotes, calendar) = update
-        dao.writeBond(record)
+        val complete = calendar?.complete == true && calendar.payments.isNotEmpty()
+        val checked = record.withDefaultHistory(events)
+        // Only release older payments after checking the whole schedule for shifted dates.
+        dao.writeBond(if (complete || record.firstDefaultDate != null) checked else record)
         if (record.currency != null && !record.currency.isRubles()) return
         dao.writeQuotes(quotes)
-        if (calendar == null) return
+        if (calendar == null && events.isEmpty()) return
         val persisted = dao.payments(record.isin).associateBy { it.id }
-        val merged = calendar.payments.map { incoming ->
+        val merged = calendar?.payments.orEmpty().map { incoming ->
             val old = persisted[incoming.id]
             if (old != null && old.date == incoming.date && incoming.kind == PaymentKind.REDEMPTION &&
-                incoming.amountPerBond == null && incoming.recordDate == null && !calendar.complete) {
+                incoming.amountPerBond == null && incoming.recordDate == null && !complete) {
                 old
             } else {
-                incoming.copy(receivedDate = old?.receivedDate, receivedAmount = old?.receivedAmount)
+                incoming.copy(receivedDate = old?.receivedDate, receivedAmount = old?.receivedAmount,
+                    defaultDueDate = old?.takeIf { it.date == incoming.date && it.kind == incoming.kind }?.defaultDueDate)
             }
         }
-        if (calendar.complete && merged.isNotEmpty()) {
+        if (complete) {
             val liveIds = merged.map { it.id }.toSet()
             persisted.values.filter { it.isScheduled && it.id !in liveIds }.forEach { dao.deletePayment(it.id) }
         }
-        dao.writePayments(merged)
+        val schedule = if (complete || events.isEmpty()) merged else
+            (merged + persisted.values.filter { it.isScheduled }).distinctBy { it.id }
+        dao.writePayments(schedule.matchDefaults(events))
     }
 
     private suspend fun <T> attempt(action: suspend () -> T): Result<T> = try {

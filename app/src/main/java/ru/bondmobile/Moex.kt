@@ -20,6 +20,7 @@ import javax.net.ssl.HttpsURLConnection
 
 data class BondOffer(val date: String, val details: OfferDetails?)
 data class BondCalendar(val payments: List<Payment>, val complete: Boolean, val offers: List<BondOffer>?)
+internal data class BondDescription(val bond: Bond, val issuerId: Long?)
 
 internal data class PlacementBoard(
     val secid: String,
@@ -42,7 +43,7 @@ class Moex(private val recordFailure: (String) -> Unit = {}) {
             .take(20)
     }
 
-    suspend fun describe(original: Bond): Bond = logIssFailures("description") {
+    internal suspend fun describe(original: Bond): BondDescription = logIssFailures("description") {
         val raw = request("/securities/${segment(original.secid)}.json", "iss.only" to "description,boards")
         val description = table(raw, "description").mapNotNull { row ->
             row.str("name")?.uppercase(Locale.ROOT)?.let { it to row.str("value") }
@@ -61,7 +62,7 @@ class Moex(private val recordFailure: (String) -> Unit = {}) {
         val today = marketToday()
         val status = readDefaultStatus(original, description["HASDEFAULT"], description["HASTECHNICALDEFAULT"], today)
         val nominal = description["FACEVALUE"]?.decimalOrNull()?.toPlainString()
-        original.copy(
+        val bond = original.copy(
             secid = description["SECID"] ?: original.secid,
             name = description["SHORTNAME"] ?: description["NAME"] ?: original.name,
             board = primary?.str("boardid") ?: original.board,
@@ -73,6 +74,15 @@ class Moex(private val recordFailure: (String) -> Unit = {}) {
             defaultStatus = status.defaultStatus,
             paymentsUnverifiedThrough = status.paymentsUnverifiedThrough
         )
+        BondDescription(bond, description["EMITTER_ID"]?.toLongOrNull()?.takeIf { resolvedIsin == original.isin })
+    }
+
+    internal suspend fun defaultRegistry(today: LocalDate): DefaultRegistry = logIssFailures("defaults") {
+        DefaultRegistry.load(today) { page ->
+            val url = "https://web.moex.com/moex-web-icdb-api/api/v1/site-defaults" +
+                "?pageNumber=$page&pageSize=${DefaultRegistry.PAGE_SIZE}&order=technicalDefaultDate&dir=desc"
+            requestJson(url) as JSONObject
+        }
     }
 
     internal fun readDefaultStatus(original: Bond, defaultFlag: String?, technicalFlag: String?, today: LocalDate): Bond =
@@ -292,11 +302,15 @@ class Moex(private val recordFailure: (String) -> Unit = {}) {
     }
 
     private suspend fun request(path: String, vararg params: Pair<String, String>): Any {
-        currentCoroutineContext().ensureActive()
         val query = (listOf("iss.meta" to "off") + params).joinToString("&") {
             "${segment(it.first)}=${segment(it.second)}"
         }
-        val connection = URI("https://iss.moex.com/iss$path?$query").toURL().openConnection() as HttpsURLConnection
+        return requestJson("https://iss.moex.com/iss$path?$query")
+    }
+
+    private suspend fun requestJson(url: String): Any {
+        currentCoroutineContext().ensureActive()
+        val connection = URI(url).toURL().openConnection() as HttpsURLConnection
         connection.connectTimeout = 8_000
         connection.readTimeout = 12_000
         connection.setRequestProperty("Accept", "application/json")

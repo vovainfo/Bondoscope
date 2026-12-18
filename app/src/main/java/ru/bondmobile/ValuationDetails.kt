@@ -87,7 +87,7 @@ internal fun ResultDetailsDialog(exclusions: List<ResultExclusion>?, day: LocalD
             }
             exclusion.incompletePayments.sortedByDescending { it.date }.forEach { payment ->
                 val reason = when {
-                    exclusion.bond.requiresPaymentVerification(payment.date) -> "исполнение не подтверждено"
+                    payment.requiresVerification(exclusion.bond) -> "исполнение не подтверждено"
                     payment.amountPerBond == null -> "сумма на бумагу неизвестна"
                     else -> "остаток бумаг неизвестен"
                 }
@@ -173,7 +173,7 @@ private fun IssuePriceChangeRow(issue: IssuePriceChange, openBond: () -> Unit) {
             Text("Номинал · ${rubles(issue.previousNominal)} → ${rubles(issue.nominal)} за бумагу", color = Amber)
         }
         issue.principalEvents.forEach { payment ->
-            val status = if (issue.bond.requiresPaymentVerification(payment.date)) " · исполнение не подтверждено" else ""
+            val status = if (payment.requiresVerification(issue.bond)) " · исполнение не подтверждено" else ""
             Text("${payment.kind.label} по календарю · ${dateLabel(payment.date, true)}$status", color = Amber)
         }
     }

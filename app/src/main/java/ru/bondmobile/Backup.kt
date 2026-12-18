@@ -22,6 +22,7 @@ object Backup {
                     "nominalDate" to it.nominalDate, "updatedAt" to it.updatedAt,
                     "calendarUpdatedAt" to it.calendarUpdatedAt, "historyStart" to it.historyStart,
                     "defaultStatus" to it.defaultStatus?.name, "paymentsUnverifiedThrough" to it.paymentsUnverifiedThrough,
+                    "firstDefaultDate" to it.firstDefaultDate,
                     "offerDate" to it.offerDate, "offerDetails" to it.offerDetails?.let { offer ->
                         obj("type" to offer.type, "startDate" to offer.startDate, "endDate" to offer.endDate,
                             "pricePercent" to offer.pricePercent, "amount" to offer.amount, "nominal" to offer.nominal,
@@ -37,7 +38,8 @@ object Backup {
                 obj("id" to it.id, "isin" to it.isin, "kind" to it.kind.name, "date" to it.date,
                     "recordDate" to it.recordDate, "amountPerBond" to it.amountPerBond,
                     "periodStart" to it.periodStart, "nominalBefore" to it.nominalBefore, "source" to it.source,
-                    "receivedDate" to it.receivedDate, "receivedAmount" to it.receivedAmount)
+                    "receivedDate" to it.receivedDate, "receivedAmount" to it.receivedAmount,
+                    "defaultDueDate" to it.defaultDueDate)
             },
             "quotes" to array(portfolio.quotes) {
                 obj("isin" to it.isin, "date" to it.date, "cleanPercent" to it.cleanPercent,
@@ -79,7 +81,7 @@ object Backup {
                 optLong("updatedAt").coerceIn(0, System.currentTimeMillis()),
                 optLong("calendarUpdatedAt").coerceIn(0, System.currentTimeMillis()), day("historyStart"),
                 optional("defaultStatus", 24)?.let(BondDefaultStatus::valueOf), day("paymentsUnverifiedThrough"),
-                offerDate, offerDetails)
+                offerDate, offerDetails, day("firstDefaultDate")?.also { require(it <= maxTradeDate) })
         }
         val trades = root.list("trades", 50_000) {
             val date = day("date") ?: error("В сделке пропущена дата")
@@ -93,13 +95,15 @@ object Backup {
                 number("nominal", positive = true), number("accrued"), number("fee") ?: error("Пропущена комиссия"), portfolioId)
         }
         val payments = root.list("payments", 80_000) {
+            val date = day("date") ?: error("В выплате пропущена дата")
             val received = day("receivedDate")
             val receivedAmount = number("receivedAmount")
             require((received == null) == (receivedAmount == null) && (received == null || received <= maxTradeDate))
             val source = text("source", 12).also { require(it in setOf("MOEX", "MANUAL")) }
             Payment(text("id", 160), isin(), PaymentKind.valueOf(text("kind", 20)),
-                day("date") ?: error("В выплате пропущена дата"), day("recordDate"), number("amountPerBond"),
-                day("periodStart"), number("nominalBefore"), source, received, receivedAmount)
+                date, day("recordDate"), number("amountPerBond"),
+                day("periodStart"), number("nominalBefore"), source, received, receivedAmount,
+                day("defaultDueDate")?.also { require(it in date..maxTradeDate) })
         }
         val quotes = root.list("quotes", 200_000) {
             val date = day("date") ?: error("В котировке пропущена дата")

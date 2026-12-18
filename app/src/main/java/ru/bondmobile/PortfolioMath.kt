@@ -295,7 +295,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
         var amount = baseNominal.toBigDecimal()
         for (payment in payments[bond.isin].orEmpty()) {
             if (payment.affectsNominal && payment.date > baseDate && payment.date <= date &&
-                !bond.requiresPaymentVerification(payment.date)) {
+                !payment.requiresVerification(bond)) {
                 amount -= payment.amountPerBond?.toBigDecimal() ?: return null
             }
         }
@@ -321,7 +321,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
 
     fun paymentStatus(payment: Payment, today: String): PaymentStatus = when {
         payment.date > today -> PaymentStatus.PLANNED
-        bonds[payment.isin]?.requiresPaymentVerification(payment.date) == true -> PaymentStatus.UNVERIFIED
+        payment.requiresVerification(bonds[payment.isin]) -> PaymentStatus.UNVERIFIED
         else -> PaymentStatus.BY_CALENDAR
     }
 
@@ -506,7 +506,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
         if (ChronoUnit.DAYS.between(LocalDate.parse(quote.date), day) > MAX_QUOTE_AGE_DAYS) {
             return unavailable(ValuationIssue.OldQuote)
         }
-        crossedPrincipal.filter { bond.requiresPaymentVerification(it.date) }.maxByOrNull { it.date }?.let {
+        crossedPrincipal.filter { it.requiresVerification(bond) }.maxByOrNull { it.date }?.let {
             return unavailable(ValuationIssue.PrincipalUnverified(it.date, it.kind))
         }
         if (crossedPrincipal.isEmpty() && quote.nominal != null && nominal != null &&
@@ -570,7 +570,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
         if (quote == null || (clean.issue != null && clean.issue !is ValuationIssue.MissingFields)) return base
 
         val lastCoupon = crossedPayments.filter { it.kind == PaymentKind.COUPON }.maxByOrNull { it.date }
-        if (lastCoupon != null && bond.requiresPaymentVerification(lastCoupon.date)) {
+        if (lastCoupon != null && lastCoupon.requiresVerification(bond)) {
             return base.copy(accruedIssue = ValuationIssue.CouponUnverified(lastCoupon.date))
         }
         val lastPrincipal = crossedPrincipal.maxByOrNull { it.date }

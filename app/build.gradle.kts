@@ -13,8 +13,8 @@ android {
         applicationId = "ru.bondmobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.4.19"
+        versionCode = 26
+        versionName = "1.4.20"
     }
     buildFeatures { compose = true }
     compileOptions {

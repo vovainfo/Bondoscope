@@ -344,13 +344,16 @@ class PortfolioTest {
     }
 
     @Test
-    fun refreshProgressAccountsForOneSaveAfterAllDownloads() {
+    fun refreshProgressCountsEachSavedIssueAndAllowsSkippingTheRegistry() {
         val stages = listOf(QuoteRefreshProgress(),
             QuoteRefreshProgress(0, 2, QuoteRefreshStage.MARKET_DATA),
+            QuoteRefreshProgress(0, 2, QuoteRefreshStage.DEFAULTS),
+            QuoteRefreshProgress(0, 2, QuoteRefreshStage.SAVING),
             QuoteRefreshProgress(1, 2, QuoteRefreshStage.DESCRIPTION),
             QuoteRefreshProgress(1, 2, QuoteRefreshStage.MARKET_DATA),
-            QuoteRefreshProgress(2, 2, QuoteRefreshStage.SAVING))
-        assertEquals(listOf(0f, 0.2f, 0.4f, 0.6f, 0.8f), stages.map { it.fraction })
+            QuoteRefreshProgress(1, 2, QuoteRefreshStage.SAVING),
+            QuoteRefreshProgress(2, 2))
+        assertEquals(listOf(0f, 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.875f, 1f), stages.map { it.fraction })
     }
 
     @Test

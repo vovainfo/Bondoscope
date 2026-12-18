@@ -517,9 +517,9 @@ fun PaymentsPage(data: Dashboard, scopePicker: @Composable () -> Unit) {
         if (tab == PayoutTab.UNVERIFIED && selected.isNotEmpty()) item {
             Sheet {
                 Text("Почему выплаты под проверкой", style = MaterialTheme.typography.titleMedium)
-                Text("В данных Мосбиржи по бумаге есть или был признак дефолта. " +
-                    "Он не указывает, какие именно выплаты задержаны. " +
-                    "Сюда могут попасть и уже выплаченные купоны. Сверьте зачисления с отчётом брокера.", color = Muted)
+                Text("Здесь показаны плановые суммы, которые не вошли в полученные выплаты. " +
+                    "Отметка о дефолте может относиться к другому выпуску эмитента. " +
+                    "Сверьте зачисления с отчётом брокера.", color = Muted)
             }
         }
         if (selected.isEmpty() && history == null) item {
@@ -535,11 +535,12 @@ fun PaymentsPage(data: Dashboard, scopePicker: @Composable () -> Unit) {
 private fun PaymentRow(data: Dashboard, payment: Payment) {
     val estimate = data.math.estimate(payment)
     val status = data.math.paymentStatus(payment, data.today.toString())
+    val bond = data.bondsByIsin[payment.isin]
     Sheet {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(payment.kind.label, style = MaterialTheme.typography.titleMedium)
-                Text(data.bondsByIsin[payment.isin]?.name ?: payment.isin, color = Muted)
+                Text(bond?.name ?: payment.isin, color = Muted)
             }
             Text(rubles(estimate.amount), fontWeight = FontWeight.SemiBold)
         }
@@ -549,11 +550,15 @@ private fun PaymentRow(data: Dashboard, payment: Payment) {
             (payment.amountPerBond?.toBigDecimal()?.let { " · ${rubles(it)} / шт." } ?: " · сумма на бумагу пока неизвестна"),
             color = Muted)
         if (status == PaymentStatus.UNVERIFIED) {
-            val reason = data.bondsByIsin[payment.isin]?.defaultStatus?.label?.let { "В карточке Мосбиржи есть отметка «$it»" }
-                ?: "В карточке Мосбиржи ранее был признак дефолта"
-            Text("$reason. Сумма по календарю не включена в полученные выплаты.", color = Amber)
+            val reason = when {
+                payment.defaultDueDate == payment.date -> "В реестре Мосбиржи отмечена задержка этой выплаты."
+                payment.defaultDueDate != null -> "Возможен перенос даты. В реестре указан срок ${dateLabel(payment.defaultDueDate)}."
+                bond?.firstDefaultDate != null -> "Первое нарушение у эмитента — ${dateLabel(bond.firstDefaultDate)}. Зачисление требует сверки."
+                else -> "Есть отметка о дефолте, но дату первого нарушения уточнить не удалось."
+            }
+            Text(reason, color = Amber)
         } else if (status == PaymentStatus.PLANNED) {
-            data.bondsByIsin[payment.isin]?.defaultStatus?.let { Text(it.label, color = Amber) }
+            bond?.defaultStatus?.let { Text(it.label, color = Amber) }
         }
         if (estimate.units == null) Text("Недостаточно данных об остатке бумаг", color = Amber)
         else if (payment.recordDate == null) {
@@ -586,6 +591,9 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
             Sheet {
                 InfoRow("В портфеле", "${holding?.quantity ?: 0} шт.")
                 bond.defaultStatus?.let { InfoRow("Отметка Мосбиржи", it.label) }
+                if (bond.hasDefaultHistory) {
+                    InfoRow("Первое нарушение у эмитента по реестру", bond.firstDefaultDate?.let { dateLabel(it) } ?: "Дата неизвестна")
+                }
                 val valueLabel = when {
                     holding?.value != null && !holding.valueIsComplete -> "Частичная стоимость с учтённым НКД"
                     holding?.usesEstimatedValuation == true -> "Расчётная стоимость с НКД"
@@ -609,7 +617,7 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
                     val ticker = Uri.encode(bond.secid.lowercase())
                     context.startActivity(Intent(Intent.ACTION_VIEW, "https://www.moex.com/ru/bonds/$ticker".toUri()))
                 }) { Text("Карточка на Мосбирже") }
-                if (bond.defaultStatus != null || bond.paymentsUnverifiedThrough != null) {
+                if (bond.hasDefaultHistory) {
                     TextButton(onClick = {
                         context.startActivity(Intent(Intent.ACTION_VIEW,
                             "https://www.moex.com/ru/listing/emidocs.aspx?pageNumber=0&type=4".toUri()))

@@ -47,10 +47,14 @@ data class Bond(
     val defaultStatus: BondDefaultStatus? = null,
     val paymentsUnverifiedThrough: String? = null,
     val offerDate: String? = null,
-    @Embedded(prefix = "offer_") val offerDetails: OfferDetails? = null
+    @Embedded(prefix = "offer_") val offerDetails: OfferDetails? = null,
+    val firstDefaultDate: String? = null
 ) {
+    val hasDefaultHistory: Boolean get() = defaultStatus != null || paymentsUnverifiedThrough != null
+
     fun requiresPaymentVerification(date: String): Boolean =
-        defaultStatus != null || paymentsUnverifiedThrough?.let { date <= it } == true
+        (defaultStatus != null || paymentsUnverifiedThrough?.let { date <= it } == true) &&
+            (firstDefaultDate == null || date >= firstDefaultDate)
 
     fun upcomingOfferDate(today: String): String? = offerDate?.takeIf { it >= today }
 }
@@ -119,9 +123,13 @@ data class Payment(
     val source: String = "MOEX",
     // Retained for older databases and backup files.
     val receivedDate: String? = null,
-    val receivedAmount: String? = null
+    val receivedAmount: String? = null,
+    val defaultDueDate: String? = null
 ) {
     val isScheduled: Boolean get() = source == "MOEX"
+
+    fun requiresVerification(bond: Bond?): Boolean =
+        defaultDueDate != null || bond?.requiresPaymentVerification(date) == true
 }
 
 data class Portfolio(
@@ -164,5 +172,5 @@ fun validQuantityHistory(trades: List<Trade>): Boolean = trades.groupBy { it.por
 }
 
 fun Iterable<Payment>.redemptionDate(bond: Bond? = null): String? =
-    filter { it.isScheduled && it.kind == PaymentKind.REDEMPTION && bond?.requiresPaymentVerification(it.date) != true }
+    filter { it.isScheduled && it.kind == PaymentKind.REDEMPTION && !it.requiresVerification(bond) }
     .minOfOrNull { it.date }
