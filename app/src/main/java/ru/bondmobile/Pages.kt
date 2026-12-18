@@ -53,6 +53,7 @@ import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.YearMonth
 
 private fun Quote?.pricePercentLabel(): String = this?.cleanPercent?.let { "${decimalLabel(it)} %" } ?: "—"
 
@@ -484,8 +485,21 @@ fun PaymentsPage(data: Dashboard, scopePicker: @Composable () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(PayoutTab.EXPECTED) }
     val today = data.today.toString()
     val received = tab == PayoutTab.RECEIVED
-    val matching = data.payments.filter { data.math.paymentStatus(it, today) == tab.status }
-    val selected = if (tab == PayoutTab.EXPECTED) matching.sortedBy { it.date } else matching.sortedByDescending { it.date }
+    var period by rememberSaveable(data.selectedId) { mutableStateOf<ReceiptPeriod?>(null) }
+    var type by rememberSaveable { mutableStateOf(IssuePaymentType.ALL) }
+    val range = period ?: remember(data) {
+        val latest = YearMonth.from(data.today)
+        val last = data.receipts.filterNot { it.unverified }.maxOfOrNull { it.payment.date }
+            ?.let { YearMonth.from(LocalDate.parse(it)) } ?: latest
+        ReceiptPeriod.entries.first { it.start(latest, last) <= last }
+    }
+    val history = remember(data, received, range, type) {
+        if (received && data.receipts.isNotEmpty()) ReceiptHistory(data.receipts, data.today, range, type) else null
+    }
+    val selected = history?.payments ?: remember(data, tab) {
+        val matching = data.payments.filter { data.math.paymentStatus(it, today) == tab.status }
+        if (tab == PayoutTab.EXPECTED) matching.sortedBy { it.date } else matching.sortedByDescending { it.date }
+    }
     val isMissing = data.portfolio.bonds.any { bond ->
         bond.calendarUpdatedAt == 0L && data.portfolio.trades.any { it.isin == bond.isin }
     }
@@ -497,18 +511,18 @@ fun PaymentsPage(data: Dashboard, scopePicker: @Composable () -> Unit) {
                 PayoutTab.entries.forEach { option -> FilterChip(tab == option, { tab = option }, { Text(option.label, maxLines = 1) }) }
             }
         }
-        if (received) item {
+        if (history != null) item(key = "received-plot") {
+            ReceivedPaymentsChart(history, range, type, { period = it }, { type = it })
+        }
+        if (tab == PayoutTab.UNVERIFIED && selected.isNotEmpty()) item {
             Sheet {
-                Text("По календарю Мосбиржи", color = Muted)
-                InfoRow("Получено купонами", rubles(data.overview.receivedCoupons))
-                InfoRow("Возвращено номинала", rubles(data.overview.receivedPrincipal))
-                if (data.overview.payoutsIncomplete) Text("Итоги по выплатам неполные", color = Amber)
+                Text("Почему выплаты под проверкой", style = MaterialTheme.typography.titleMedium)
+                Text("В данных Мосбиржи по бумаге есть или был признак дефолта. " +
+                    "Он не указывает, какие именно выплаты задержаны. " +
+                    "Сюда могут попасть и уже выплаченные купоны. Сверьте зачисления с отчётом брокера.", color = Muted)
             }
         }
-        if (received && data.monthlyReceipts.isNotEmpty()) {
-            item(key = "received-plot") { ReceivedPaymentsChart(data.monthlyReceipts, data.today) }
-        }
-        if (selected.isEmpty()) item {
+        if (selected.isEmpty() && history == null) item {
             EmptyCard(Symbol.CALENDAR, if (isMissing) "Календарь загружен не полностью" else "Выплат в этом списке пока нет",
                 if (isMissing) "Обновите данные в портфеле, чтобы загрузить календарь с Мосбиржи."
                 else "Купоны и погашения появятся по выпускам из вашего портфеля.")
@@ -535,7 +549,9 @@ private fun PaymentRow(data: Dashboard, payment: Payment) {
             (payment.amountPerBond?.toBigDecimal()?.let { " · ${rubles(it)} / шт." } ?: " · сумма на бумагу пока неизвестна"),
             color = Muted)
         if (status == PaymentStatus.UNVERIFIED) {
-            Text("Исполнение не подтверждено · сумма по календарю", color = Amber)
+            val reason = data.bondsByIsin[payment.isin]?.defaultStatus?.label?.let { "В карточке Мосбиржи есть отметка «$it»" }
+                ?: "В карточке Мосбиржи ранее был признак дефолта"
+            Text("$reason. Сумма по календарю не включена в полученные выплаты.", color = Amber)
         } else if (status == PaymentStatus.PLANNED) {
             data.bondsByIsin[payment.isin]?.defaultStatus?.let { Text(it.label, color = Amber) }
         }
@@ -569,7 +585,7 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
         item {
             Sheet {
                 InfoRow("В портфеле", "${holding?.quantity ?: 0} шт.")
-                bond.defaultStatus?.let { InfoRow("Статус выпуска", it.label) }
+                bond.defaultStatus?.let { InfoRow("Отметка Мосбиржи", it.label) }
                 val valueLabel = when {
                     holding?.value != null && !holding.valueIsComplete -> "Частичная стоимость с учтённым НКД"
                     holding?.usesEstimatedValuation == true -> "Расчётная стоимость с НКД"
@@ -629,7 +645,7 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun IssuePaymentControls(
     period: IssuePaymentPeriod,
@@ -644,11 +660,17 @@ private fun IssuePaymentControls(
                     text = { Text(option.label) })
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            IssuePaymentType.entries.forEach { option ->
-                FilterChip(selected = type == option, onClick = { selectType(option) },
-                    label = { Text(option.label) })
-            }
+        PaymentTypePicker(type, selectType)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PaymentTypePicker(type: IssuePaymentType, selectType: (IssuePaymentType) -> Unit, compact: Boolean = false) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        IssuePaymentType.entries.forEach { option ->
+            val label = if (compact && option == IssuePaymentType.PRINCIPAL) "Погашения" else option.label
+            FilterChip(selected = type == option, onClick = { selectType(option) }, label = { Text(label) })
         }
     }
 }

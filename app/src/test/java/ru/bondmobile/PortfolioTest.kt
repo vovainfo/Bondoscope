@@ -275,6 +275,85 @@ class PortfolioTest {
     }
 
     @Test
+    fun receiptPeriodsIncludeCurrentMonthAndKeepGapsAndEarlierYears() {
+        val today = day("2026-03-10")
+        val buy = Trade("buy", isin, TradeSide.BUY, 1, "2024-01-01", null, PriceUnit.RUB_WITH_ACCRUED,
+            "1000", null, null, "0")
+        val dates = listOf("2024-12-10", "2025-03-31", "2025-04-01", "2025-09-30", "2025-10-01", "2026-03-10", "2026-03-11")
+        val coupons = dates.map { Payment(it, isin, PaymentKind.COUPON, it, null, "10") }
+        val rows = PortfolioMath(Portfolio(listOf(bond), listOf(buy), coupons)).receivedBy(today)
+        fun history(period: ReceiptPeriod) = ReceiptHistory(rows, today, period, IssuePaymentType.ALL)
+        val six = history(ReceiptPeriod.SIX)
+        assertEquals(6, six.months.size)
+        assertEquals(YearMonth.of(2025, 10), six.months.first())
+        assertEquals(YearMonth.from(today), six.months.last())
+        assertEquals(listOf("2026-03-10", "2025-10-01"), six.payments.map { it.date })
+        assertMoney("20", six.totals.total)
+        val twelve = history(ReceiptPeriod.TWELVE)
+        assertEquals(12, twelve.months.size)
+        assertEquals(YearMonth.of(2025, 4), twelve.months.first())
+        assertMoney("40", twelve.totals.total)
+        val all = history(ReceiptPeriod.ALL)
+        assertEquals(16, all.months.size)
+        assertEquals(YearMonth.of(2024, 12), all.months.first())
+        assertMoney("60", all.totals.total)
+    }
+
+    @Test
+    fun receiptTypeFiltersTotalsMonthsAndPaymentsWithoutCountingUnverifiedCoupons() {
+        val today = day("2026-12-18")
+        val flagged = bond.copy(isin = "RU0000000002", defaultStatus = BondDefaultStatus.TECHNICAL_DEFAULT)
+        val buy = Trade("buy", isin, TradeSide.BUY, 2, "2025-01-01", null, PriceUnit.RUB_WITH_ACCRUED,
+            "1000", null, null, "0")
+        val coupon = Payment("coupon", isin, PaymentKind.COUPON, "2026-09-01", null, "15")
+        val schedule = listOf(coupon, coupon.copy(id = "flagged", isin = flagged.isin, date = "2026-10-01"),
+            coupon.copy(id = "unknown", date = "2026-11-01", amountPerBond = null),
+            Payment("amort", isin, PaymentKind.AMORTIZATION, "2026-09-01", null, "100"),
+            Payment("principal", isin, PaymentKind.PRINCIPAL, "2026-10-01", null, "50"),
+            Payment("final", isin, PaymentKind.REDEMPTION, "2026-12-01", null, "850"))
+        val rows = PortfolioMath(Portfolio(listOf(bond, flagged),
+            listOf(buy, buy.copy(id = "second", isin = flagged.isin)), schedule)).receivedBy(today)
+        fun history(type: IssuePaymentType) = ReceiptHistory(rows, today, ReceiptPeriod.SIX, type)
+        val coupons = history(IssuePaymentType.COUPONS)
+        assertEquals(listOf("unknown", "coupon"), coupons.payments.map { it.id })
+        assertMoney("30", coupons.totals.total)
+        assertTrue(coupons.totals.incomplete)
+        assertNull(coupons.monthly.getValue(YearMonth.of(2026, 11)).total)
+        val principal = history(IssuePaymentType.PRINCIPAL)
+        assertEquals(listOf("final", "principal", "amort"), principal.payments.map { it.id })
+        assertMoney("2000", principal.totals.total)
+        assertFalse(principal.totals.incomplete)
+        assertFalse(YearMonth.of(2026, 11) in principal.monthly)
+        val all = history(IssuePaymentType.ALL)
+        assertMoney("2030", all.totals.total)
+        assertMoney("230", all.monthly.getValue(YearMonth.of(2026, 9)).total)
+        assertTrue(all.monthly.getValue(YearMonth.of(2026, 10)).incomplete)
+    }
+
+    @Test
+    fun distinguishesUnknownReceiptsFromZeroAndMonthsWithoutPayments() {
+        val unknown = Payment("coupon", isin, PaymentKind.COUPON, "2026-09-01", null, null)
+        val missing = Receipt(unknown, null, false)
+        val zero = Receipt(unknown.copy(id = "zero", amountPerBond = "0"), BigDecimal.ZERO, false)
+        assertNull(MonthlyReceipt(listOf(missing)).total)
+        assertMoney("0", MonthlyReceipt(listOf(missing)).principal)
+        assertMoney("0", MonthlyReceipt(listOf(missing, zero)).total)
+        assertTrue(MonthlyReceipt(listOf(missing, zero)).incomplete)
+        assertMoney("0", MonthlyReceipt().total)
+        assertFalse(MonthlyReceipt().incomplete)
+    }
+
+    @Test
+    fun refreshProgressAccountsForOneSaveAfterAllDownloads() {
+        val stages = listOf(QuoteRefreshProgress(),
+            QuoteRefreshProgress(0, 2, QuoteRefreshStage.MARKET_DATA),
+            QuoteRefreshProgress(1, 2, QuoteRefreshStage.DESCRIPTION),
+            QuoteRefreshProgress(1, 2, QuoteRefreshStage.MARKET_DATA),
+            QuoteRefreshProgress(2, 2, QuoteRefreshStage.SAVING))
+        assertEquals(listOf(0f, 0.2f, 0.4f, 0.6f, 0.8f), stages.map { it.fraction })
+    }
+
+    @Test
     fun scopesChartsAndTotalsAndCombinesTheSameIssueWithoutDuplicatingThePayment() {
         val reserve = NamedPortfolio("reserve", "Резерв")
         val buy = Trade("a-buy", isin, TradeSide.BUY, 5, "2025-06-02", null, PriceUnit.RUB_WITH_ACCRUED,

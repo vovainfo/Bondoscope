@@ -4,27 +4,25 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,122 +34,127 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
-import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class ReceiptPeriod(val months: Long?, val label: String) {
-    SIX(6, "6 мес"), TWELVE(12, "12 мес"), ALL(null, "Весь период")
-}
-
 private val receiptLocale = Locale.forLanguageTag("ru-RU")
 private val monthTitle = DateTimeFormatter.ofPattern("LLLL yyyy", receiptLocale)
-private val monthTick = DateTimeFormatter.ofPattern("LLL", receiptLocale)
+private val shortMonth = DateTimeFormatter.ofPattern("LLL", receiptLocale)
+private val monthTick = DateTimeFormatter.ofPattern("LLL yy", receiptLocale)
 private val principalColor = Color(0xFF527C98)
 private val plotHeight = 128.dp
 private val chartHeight = plotHeight + chartAxisInset * 2
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ReceivedPaymentsChart(receipts: Map<YearMonth, MonthlyReceipt>, today: LocalDate) {
-    if (receipts.isEmpty()) return
-    val latest = YearMonth.from(today)
-    var period by rememberSaveable {
-        val lastReceipt = receipts.keys.max()
-        mutableStateOf(when {
-            lastReceipt >= latest.minusMonths(5) -> ReceiptPeriod.SIX
-            lastReceipt >= latest.minusMonths(11) -> ReceiptPeriod.TWELVE
-            else -> ReceiptPeriod.ALL
-        })
-    }
-    var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val first = period.months?.let { latest.minusMonths(it - 1) } ?: receipts.keys.min()
-    val months = remember(first, latest) {
-        generateSequence(first) { it.plusMonths(1) }.takeWhile { it <= latest }.toList()
-    }
+internal fun ReceivedPaymentsChart(
+    history: ReceiptHistory, period: ReceiptPeriod, type: IssuePaymentType,
+    selectPeriod: (ReceiptPeriod) -> Unit, selectType: (IssuePaymentType) -> Unit
+) {
+    val months = history.months
+    val receipts = history.monthly
+    var selectedKey by rememberSaveable(type) { mutableStateOf<String?>(null) }
     val selected = months.find { it.toString() == selectedKey }
-        ?: months.findLast { it in receipts } ?: latest
+        ?: months.findLast { receipts[it]?.total != null } ?: receipts.keys.maxOrNull() ?: months.last()
     val chosen = receipts[selected] ?: MonthlyReceipt()
-    val upper = months.maxOf { receipts[it]?.total ?: BigDecimal.ZERO }
+    val upper = receipts.values.mapNotNull { it.total }.maxOrNull() ?: BigDecimal.ZERO
     val scale = remember(upper) { ChartScale(BigDecimal.ZERO, upper) }
 
     Sheet {
         Text("История выплат", style = MaterialTheme.typography.titleLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ReceiptPeriod.entries.forEach { range ->
-                FilterChip(range == period, { period = range }, { Text(range.label, maxLines = 1) })
+                FilterChip(range == period, { selectPeriod(range) }, { Text(range.label) })
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(selected.displayMonth(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Text(rubles(chosen.total), color = Forest, fontWeight = FontWeight.SemiBold)
+        PaymentTypePicker(type, selectType, compact = true)
+        if (type == IssuePaymentType.PRINCIPAL) {
+            Text("Включая амортизацию и другие выплаты номинала", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
+        if (history.payments.isEmpty()) {
+            Text("За этот период нет полученных выплат выбранного типа.", color = Muted)
+        } else {
+            InfoRow("По календарю Мосбиржи", rubles(history.totals.total))
+            if (type == IssuePaymentType.ALL) ReceiptBreakdown(history.totals)
+        }
+        if (history.totals.incomplete) {
+            Text("Итоги неполные. Выплаты под проверкой и неизвестные суммы исключены.", color = Amber)
+        }
+        if (history.payments.isEmpty()) return@Sheet
         AxisChart(scale, chartHeight) {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val columnWidth = (maxWidth / 6).coerceAtLeast(40.dp)
-                Canvas(Modifier.fillMaxWidth().height(chartHeight)) {
-                    drawChartGrid(scale)
+            Box(Modifier.fillMaxWidth()) {
+                Canvas(Modifier.fillMaxWidth().height(chartHeight)) { drawChartGrid(scale) }
+                Row(Modifier.fillMaxWidth()) {
+                    months.forEach { month ->
+                        ReceiptColumn(Modifier.weight(1f), month, receipts[month] ?: MonthlyReceipt(), type,
+                            scale.maximumTick, month == selected) { selectedKey = month.toString() }
+                    }
                 }
-                key(period, first, latest) {
-                    val visibleColumns = (maxWidth / columnWidth).toInt().coerceAtLeast(1)
-                    val firstIndex = months.indexOf(selected).coerceAtLeast(0)
-                        .coerceAtMost((months.size - visibleColumns).coerceAtLeast(0))
-                    val scroll = rememberLazyListState(initialFirstVisibleItemIndex = firstIndex)
-                    LazyRow(state = scroll) {
-                        items(months, key = YearMonth::toString) { month ->
-                            val amounts = receipts[month] ?: MonthlyReceipt()
-                            ReceiptColumn(month, amounts, scale.maximumTick, columnWidth, month == selected) {
-                                selectedKey = month.toString()
-                            }
-                        }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (months.size <= 6) {
+                    months.forEach {
+                        Text(it.format(shortMonth), Modifier.weight(1f), textAlign = TextAlign.Center,
+                            color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    }
+                } else {
+                    listOf(months.first(), months[months.size / 2], months.last()).forEach {
+                        Text(it.format(monthTick), color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
         }
         HorizontalDivider(color = Divider)
-        ReceiptLegend("Купоны", chosen.coupons, Forest)
-        ReceiptLegend("Амортизация и погашения", chosen.principal, principalColor)
-        if (chosen.incomplete) Text("По части выплат за месяц сумма недоступна", color = Amber)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ selectedKey = selected.minusMonths(1).toString() }, enabled = selected > months.first(),
+                modifier = Modifier.semantics { contentDescription = "Предыдущий месяц" }) { Glyph(Symbol.BACK) }
+            Text(selected.displayMonth(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(rubles(chosen.total), color = Forest, fontWeight = FontWeight.SemiBold)
+            IconButton({ selectedKey = selected.plusMonths(1).toString() }, enabled = selected < months.last(),
+                modifier = Modifier.semantics { contentDescription = "Следующий месяц" }) { Glyph(Symbol.NEXT) }
+        }
+        if (type == IssuePaymentType.ALL) ReceiptBreakdown(chosen)
+        if (chosen.incomplete) Text("За этот месяц учтены только известные суммы.", color = Amber)
     }
 }
 
 @Composable
-private fun ReceiptColumn(month: YearMonth, amounts: MonthlyReceipt, scale: BigDecimal, width: Dp,
+private fun ReceiptColumn(modifier: Modifier, month: YearMonth, amounts: MonthlyReceipt, type: IssuePaymentType, scale: BigDecimal,
                           selected: Boolean, select: () -> Unit) {
     val couponHeight = plotHeight * ratio(amounts.coupons, scale)
     val principalHeight = plotHeight * ratio(amounts.principal, scale)
-    val description = "${month.displayMonth()}. Купоны ${rubles(amounts.coupons)}. " +
-        "Амортизация и погашения ${rubles(amounts.principal)}." +
-        if (amounts.incomplete) " Суммы неполные." else ""
-    Column(
-        Modifier.width(width)
-            .background(if (selected) Mint.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(8.dp))
-            .selectable(selected, role = Role.Button, onClick = select)
-            .semantics { contentDescription = description },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(Modifier.fillMaxWidth().height(chartHeight), contentAlignment = Alignment.BottomCenter) {
-            Column(Modifier.padding(bottom = chartAxisInset).width(19.dp)) {
-                if (principalHeight > 0.dp) Box(Modifier.fillMaxWidth().height(principalHeight).background(principalColor))
-                if (couponHeight > 0.dp) Box(Modifier.fillMaxWidth().height(couponHeight).background(Forest))
-                if (couponHeight == 0.dp && principalHeight == 0.dp) {
-                    Box(Modifier.fillMaxWidth().height(2.dp).background(Divider))
-                }
+    val description = buildString {
+        append("${month.displayMonth()}.")
+        if (type != IssuePaymentType.PRINCIPAL) append(" Купоны ${rubles(amounts.coupons)}.")
+        if (type != IssuePaymentType.COUPONS) append(" Амортизация и погашения ${rubles(amounts.principal)}.")
+        if (amounts.incomplete) append(" Суммы неполные.")
+    }
+    Box(modifier.height(chartHeight)
+        .background(if (selected) Mint.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(8.dp))
+        .selectable(selected, role = Role.Button, onClick = select)
+        .semantics { contentDescription = description }, contentAlignment = Alignment.BottomCenter) {
+        Column(Modifier.padding(bottom = chartAxisInset).widthIn(max = 30.dp).fillMaxWidth(0.65f)) {
+            if (principalHeight > 0.dp) Box(Modifier.fillMaxWidth().height(principalHeight).background(principalColor))
+            if (couponHeight > 0.dp) Box(Modifier.fillMaxWidth().height(couponHeight).background(Forest))
+            if (couponHeight == 0.dp && principalHeight == 0.dp) {
+                Box(Modifier.fillMaxWidth().height(2.dp).background(if (amounts.incomplete) Amber else Divider))
             }
-        }
-        Box(Modifier.height(29.dp), contentAlignment = Alignment.Center) {
-            Text(month.format(monthTick), color = if (selected) Forest else Muted,
-                style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
     }
 }
 
 @Composable
-private fun ReceiptLegend(label: String, value: BigDecimal, color: Color) {
+private fun ReceiptBreakdown(amounts: MonthlyReceipt) {
+    ReceiptLegend("Купоны", amounts.coupons, Forest)
+    ReceiptLegend("Амортизация и погашения", amounts.principal, principalColor)
+}
+
+@Composable
+private fun ReceiptLegend(label: String, value: BigDecimal?, color: Color) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(9.dp).background(color, CircleShape))
@@ -160,7 +163,7 @@ private fun ReceiptLegend(label: String, value: BigDecimal, color: Color) {
     }
 }
 
-private fun ratio(value: BigDecimal, scale: BigDecimal): Float = if (scale.signum() == 0) 0f
+private fun ratio(value: BigDecimal?, scale: BigDecimal): Float = if (value == null || scale.signum() == 0) 0f
 else (value.toDouble() / scale.toDouble()).toFloat()
 
 private fun YearMonth.displayMonth() = format(monthTitle).replaceFirstChar { it.titlecase(receiptLocale) }

@@ -33,7 +33,7 @@ data class Dashboard(
     val math = PortfolioMath(portfolio)
     val overview = math.overview(today)
     val payments = math.paymentCandidates()
-    val monthlyReceipts = math.monthlyReceipts(today)
+    internal val receipts = math.receivedBy(today)
     val bondsByIsin = portfolio.bonds.associateBy { it.isin }
     val accountsById = allPortfolio.accounts.associateBy { it.id }
 }
@@ -43,7 +43,6 @@ class PortfolioViewModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val preferences = app.getSharedPreferences("portfolio-selection", Context.MODE_PRIVATE)
     private val selectedPortfolio = MutableStateFlow(preferences.getString("id", null))
-    private val _quoteRefreshProgress = MutableStateFlow<QuoteRefreshProgress?>(null)
     private val _message = MutableStateFlow<String?>(null)
     private val _preview = MutableStateFlow<Portfolio?>(null)
     private val _searchState = MutableStateFlow<SearchState>(SearchState.Idle)
@@ -62,7 +61,7 @@ class PortfolioViewModel(app: Application) : AndroidViewModel(app) {
 
     val dashboard = combine(repository.portfolio, marketDates, selectedPortfolio, ::Dashboard).flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Dashboard(Portfolio()))
-    internal val quoteRefreshProgress = _quoteRefreshProgress.asStateFlow()
+    internal val quoteRefreshProgress = repository.quoteRefreshProgress
     val message = _message.asStateFlow()
     val preview = _preview.asStateFlow()
     val searchState = _searchState.asStateFlow()
@@ -83,9 +82,8 @@ class PortfolioViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         refreshJob = viewModelScope.launch {
-            _quoteRefreshProgress.value = QuoteRefreshProgress()
             try {
-                val errors = repository.refresh(isin) { _quoteRefreshProgress.value = it }
+                val errors = repository.refresh(isin)
                 if (errors.isNotEmpty()) {
                     _message.value = "Часть данных Мосбиржи недоступна: ${errors.distinct().take(3).joinToString(", ")}."
                 } else if (!quiet) {
@@ -95,8 +93,6 @@ class PortfolioViewModel(app: Application) : AndroidViewModel(app) {
                 throw error
             } catch (_: Exception) {
                 _message.value = "Обновление прервано. Доступны сохранённые данные."
-            } finally {
-                _quoteRefreshProgress.value = null
             }
         }
     }

@@ -164,12 +164,44 @@ internal enum class IssuePaymentType(val label: String) {
     }
 }
 
-data class MonthlyReceipt(
-    val coupons: BigDecimal = BigDecimal.ZERO,
-    val principal: BigDecimal = BigDecimal.ZERO,
-    val incomplete: Boolean = false
+internal enum class ReceiptPeriod(val months: Long?, val label: String) {
+    SIX(6, "6 мес"), TWELVE(12, "12 мес"), ALL(null, "Весь период");
+
+    fun start(latest: YearMonth, earliest: YearMonth): YearMonth =
+        months?.let { latest.minusMonths(it - 1) } ?: earliest
+}
+
+internal data class Receipt(val payment: Payment, val amount: BigDecimal?, val unverified: Boolean)
+
+class MonthlyReceipt internal constructor(rows: List<Receipt> = emptyList()) {
+    val coupons: BigDecimal?
+    val principal: BigDecimal?
+    val total: BigDecimal?
+    val incomplete = rows.any { it.amount == null }
+
+    init {
+        fun sum(group: List<Receipt>): BigDecimal? = if (group.isEmpty()) BigDecimal.ZERO
+            else group.mapNotNull { it.amount }.reduceOrNull(BigDecimal::add)
+        val (income, repayments) = rows.partition { it.payment.kind == PaymentKind.COUPON }
+        coupons = sum(income)
+        principal = sum(repayments)
+        total = sum(rows)
+    }
+}
+
+internal class ReceiptHistory(
+    rows: List<Receipt>, today: LocalDate, period: ReceiptPeriod, type: IssuePaymentType
 ) {
-    val total: BigDecimal get() = coupons + principal
+    private val latest = YearMonth.from(today)
+    private val earliest = rows.minOfOrNull { it.payment.date }?.let { YearMonth.from(LocalDate.parse(it)) }
+    private val first = period.start(latest, earliest ?: latest)
+    val months = generateSequence(first) { it.plusMonths(1) }.takeWhile { it <= latest }.toList()
+    private val start = first.atDay(1).toString()
+    private val matching = rows.filter { (payment, _) -> payment.date >= start && type.includes(payment.kind) }
+    val monthly = matching.groupBy { YearMonth.from(LocalDate.parse(it.payment.date)) }
+        .mapValues { MonthlyReceipt(it.value) }
+    val totals = MonthlyReceipt(matching)
+    val payments = matching.filterNot { it.unverified }.map { it.payment }.sortedByDescending { it.date }
 }
 
 class PortfolioMath(private val portfolio: Portfolio) {
@@ -294,9 +326,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
     }
 
     fun monthlyReceipts(today: LocalDate = marketToday()): Map<YearMonth, MonthlyReceipt> =
-        receivedBy(today).groupBy { YearMonth.from(LocalDate.parse(it.first.date)) }.mapValues { (_, rows) ->
-            summarizeReceipts(rows)
-        }
+        ReceiptHistory(receivedBy(today), today, ReceiptPeriod.ALL, IssuePaymentType.ALL).monthly
 
     internal fun holdingsAt(day: LocalDate): List<Holding> = holdingsAt(day, tradesThrough(day.toString()))
 
@@ -309,7 +339,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
         val unavailable = (currentHoldings ?: holdingsAt(day, history))
             .filterNot { it.valueIsComplete }.associateBy { it.bond.isin }
         val incompletePayments = receivedBy(day).filter { (_, amount) -> amount == null }
-            .map { it.first }.groupBy { it.isin }
+            .map { it.payment }.groupBy { it.isin }
         return history.mapNotNull { (isin, rows) ->
             val issue = unavailable[isin]
             val tradeGaps = rows.filter { tradeValue(it) == null }
@@ -333,8 +363,8 @@ class PortfolioMath(private val portfolio: Portfolio) {
         val dailyTrades = portfolio.trades.groupBy { it.date }
         val costFlows = portfolio.trades.associate { it.id to tradeValue(it) }
         val received = receivedBy(today)
-        val dailyReceived = received.groupBy { it.first.date }
-        val totals = summarizeReceipts(received)
+        val dailyReceived = received.groupBy { it.payment.date }
+        val totals = MonthlyReceipt(received)
         val balance = mutableMapOf<String, Long>()
         val flows = mutableMapOf<String, BigDecimal?>()
         fun addFlow(isin: String, amount: BigDecimal?) {
@@ -420,8 +450,8 @@ class PortfolioMath(private val portfolio: Portfolio) {
         return Overview(
             holdings,
             series,
-            totals.coupons,
-            totals.principal,
+            totals.coupons ?: BigDecimal.ZERO,
+            totals.principal ?: BigDecimal.ZERO,
             totals.incomplete,
             premiumValue(holdings),
             if (sessions.size == 2 && ChronoUnit.DAYS.between(sessions.last().date, today) <= MAX_QUOTE_AGE_DAYS)
@@ -501,18 +531,12 @@ class PortfolioMath(private val portfolio: Portfolio) {
 
     private fun bondFor(isin: String): Bond = bonds[isin] ?: Bond(isin, isin, isin)
 
-    private fun receivedBy(today: LocalDate): List<Pair<Payment, BigDecimal?>> {
+    internal fun receivedBy(today: LocalDate): List<Receipt> {
         val date = today.toString()
         return candidates.filter { it.date <= date }.map { payment ->
-            val amount = if (paymentStatus(payment, date) == PaymentStatus.BY_CALENDAR) estimate(payment).amount else null
-            payment to amount
+            val unverified = paymentStatus(payment, date) == PaymentStatus.UNVERIFIED
+            Receipt(payment, if (unverified) null else estimate(payment).amount, unverified)
         }
-    }
-
-    private fun summarizeReceipts(rows: List<Pair<Payment, BigDecimal?>>): MonthlyReceipt {
-        val (coupons, principal) = rows.partition { it.first.kind == PaymentKind.COUPON }
-        return MonthlyReceipt(coupons.sumOf { it.second ?: BigDecimal.ZERO },
-            principal.sumOf { it.second ?: BigDecimal.ZERO }, rows.any { it.second == null })
     }
 
     private fun quoteAt(isin: String, date: String): Quote? = quotes[isin]?.latestAt(date)

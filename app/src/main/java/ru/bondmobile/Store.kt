@@ -21,6 +21,8 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
@@ -149,15 +151,24 @@ internal data class QuoteRefreshProgress(
     val fraction: Float
         get() {
             if (total == 0) return 0f
-            val stagesPerIssue = QuoteRefreshStage.entries.size
-            val completedStages = completed * stagesPerIssue + (stage?.ordinal ?: 0)
-            return completedStages.toFloat() / (total * stagesPerIssue)
+            val steps = total * 2 + 1
+            val completedSteps = completed * 2 + if (stage == QuoteRefreshStage.MARKET_DATA) 1 else 0
+            return completedSteps.toFloat() / steps
         }
 }
+
+private data class BondUpdate(
+    val bond: Bond,
+    val quotes: List<Quote> = emptyList(),
+    val calendar: BondCalendar? = null,
+    val errors: List<String>
+)
 
 class PortfolioRepository(private val database: BondDatabase, private val moex: Moex = Moex()) {
     private val dao = database.portfolio()
     private val refreshLock = Mutex()
+    private val progress = MutableStateFlow<QuoteRefreshProgress?>(null)
+    internal val quoteRefreshProgress = progress.asStateFlow()
     val portfolio = database.invalidationTracker.createFlow("bonds", "trades", "payments", "quotes", "portfolios")
         .map { snapshot() }
 
@@ -248,27 +259,31 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
         dao.writeQuotes(imported.quotes.filter { (it.isin to it.date) !in quoteKeys })
     }
 
-    internal suspend fun refresh(
-        onlyIsin: String? = null,
-        onProgress: (QuoteRefreshProgress) -> Unit = {}
-    ): List<String> = withContext(Dispatchers.IO) {
+    internal suspend fun refresh(onlyIsin: String? = null): List<String> = withContext(Dispatchers.IO) {
         refreshLock.withLock {
-            val active = dao.trades().groupBy { it.isin }
-            val bonds = dao.bonds().filter { it.isin in active && (onlyIsin == null || it.isin == onlyIsin) }
-            val errors = bonds.flatMapIndexed { index, original ->
-                onProgress(QuoteRefreshProgress(index, bonds.size, QuoteRefreshStage.DESCRIPTION))
-                refreshBond(original, active.getValue(original.isin)) { stage ->
-                    onProgress(QuoteRefreshProgress(index, bonds.size, stage))
+            progress.value = QuoteRefreshProgress()
+            try {
+                val active = dao.trades().groupBy { it.isin }
+                val bonds = dao.bonds().filter { it.isin in active && (onlyIsin == null || it.isin == onlyIsin) }
+                val updates = bonds.mapIndexed { index, original ->
+                    progress.value = QuoteRefreshProgress(index, bonds.size, QuoteRefreshStage.DESCRIPTION)
+                    loadBond(original, active.getValue(original.isin)) {
+                        progress.value = QuoteRefreshProgress(index, bonds.size, QuoteRefreshStage.MARKET_DATA)
+                    }
                 }
+                progress.value = QuoteRefreshProgress(bonds.size, bonds.size, QuoteRefreshStage.SAVING)
+                // Publish a single portfolio snapshot, keeping all network requests outside the transaction.
+                database.withTransaction { updates.forEach { saveUpdate(it) } }
+                updates.flatMap { it.errors }
+            } finally {
+                progress.value = null
             }
-            onProgress(QuoteRefreshProgress(bonds.size, bonds.size))
-            errors
         }
     }
 
-    private suspend fun refreshBond(
-        original: Bond, trades: List<Trade>, onStage: (QuoteRefreshStage) -> Unit
-    ): List<String> = supervisorScope {
+    private suspend fun loadBond(
+        original: Bond, trades: List<Trade>, onMarketData: () -> Unit
+    ): BondUpdate = supervisorScope {
         val today = marketToday()
         val asOf = System.currentTimeMillis()
         val errors = mutableListOf<String>()
@@ -277,12 +292,10 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
             original
         }
         if (described.currency != null && !described.currency.isRubles()) {
-            onStage(QuoteRefreshStage.SAVING)
-            dao.writeBond(described)
-            return@supervisorScope listOf("${original.secid} · выпуск в иностранной валюте")
+            return@supervisorScope BondUpdate(described, errors = listOf("${original.secid} · выпуск в иностранной валюте"))
         }
 
-        onStage(QuoteRefreshStage.MARKET_DATA)
+        onMarketData()
         val earliest = LocalDate.parse(trades.minOf { it.date }).minusDays(7).coerceAtLeast(earliestDate)
         val maturity = described.maturity?.let(LocalDate::parse)
         val end = minOf(today, maturity ?: today)
@@ -311,51 +324,51 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
             described to null
         }
         val calendar = calendarTask.await().getOrNull()
-        val newEvents = calendar?.payments
         val offers = calendar?.offers
         if (calendar?.complete != true) errors += "${original.secid} · календарь выплат"
         if (offers == null) errors += "${original.secid} · календарь оферт"
-        onStage(QuoteRefreshStage.SAVING)
-        database.withTransaction {
-            val date = today.toString()
-            val nextOffer = offers?.firstOrNull { it.date >= date }
-            val record = latestBond.copy(
-                offerDate = if (offers == null) latestBond.offerDate else nextOffer?.date,
-                offerDetails = if (offers == null) latestBond.offerDetails else nextOffer?.details,
-                calendarUpdatedAt = if (calendar?.complete == true) asOf else original.calendarUpdatedAt,
-                historyStart = if (historical != null) minOf(historyStart.toString(), original.historyStart ?: "9999-12-31")
-                else original.historyStart
-            )
-            dao.writeBond(record)
-            val updatedQuotes = buildMap {
-                (historical.orEmpty() + listOfNotNull(latestQuote)).forEach { quote ->
-                    val old = get(quote.date) ?: cachedRecent[quote.date]
-                    put(quote.date, quote.copy(
-                        nominal = quote.nominal ?: old?.nominal,
-                        accrued = quote.accrued ?: old?.accrued
-                    ))
-                }
-            }.values.toList()
-            if (record.currency == null || record.currency.isRubles()) {
-                dao.writeQuotes(updatedQuotes)
-                val persisted = dao.payments(original.isin).associateBy { it.id }
-                val merged = newEvents.orEmpty().map { incoming ->
-                    val old = persisted[incoming.id]
-                    if (old != null && old.date == incoming.date && incoming.kind == PaymentKind.REDEMPTION &&
-                        incoming.amountPerBond == null && incoming.recordDate == null && calendar?.complete != true) {
-                        old
-                    } else {
-                        incoming.copy(receivedDate = old?.receivedDate, receivedAmount = old?.receivedAmount)
-                    }
-                }
-                if (calendar?.complete == true && merged.isNotEmpty()) {
-                    val liveIds = merged.map { it.id }.toSet()
-                    persisted.values.filter { it.isScheduled && it.id !in liveIds }.forEach { dao.deletePayment(it.id) }
-                }
-                dao.writePayments(merged)
+        val date = today.toString()
+        val nextOffer = offers?.firstOrNull { it.date >= date }
+        val record = latestBond.copy(
+            offerDate = if (offers == null) latestBond.offerDate else nextOffer?.date,
+            offerDetails = if (offers == null) latestBond.offerDetails else nextOffer?.details,
+            calendarUpdatedAt = if (calendar?.complete == true) asOf else original.calendarUpdatedAt,
+            historyStart = if (historical != null) minOf(historyStart.toString(), original.historyStart ?: "9999-12-31")
+            else original.historyStart
+        )
+        val updatedQuotes = buildMap {
+            (historical.orEmpty() + listOfNotNull(latestQuote)).forEach { quote ->
+                val old = get(quote.date) ?: cachedRecent[quote.date]
+                put(quote.date, quote.copy(
+                    nominal = quote.nominal ?: old?.nominal,
+                    accrued = quote.accrued ?: old?.accrued
+                ))
+            }
+        }.values.toList()
+        BondUpdate(record, updatedQuotes, calendar, errors)
+    }
+
+    private suspend fun saveUpdate(update: BondUpdate) {
+        val (record, quotes, calendar) = update
+        dao.writeBond(record)
+        if (record.currency != null && !record.currency.isRubles()) return
+        dao.writeQuotes(quotes)
+        if (calendar == null) return
+        val persisted = dao.payments(record.isin).associateBy { it.id }
+        val merged = calendar.payments.map { incoming ->
+            val old = persisted[incoming.id]
+            if (old != null && old.date == incoming.date && incoming.kind == PaymentKind.REDEMPTION &&
+                incoming.amountPerBond == null && incoming.recordDate == null && !calendar.complete) {
+                old
+            } else {
+                incoming.copy(receivedDate = old?.receivedDate, receivedAmount = old?.receivedAmount)
             }
         }
-        errors
+        if (calendar.complete && merged.isNotEmpty()) {
+            val liveIds = merged.map { it.id }.toSet()
+            persisted.values.filter { it.isScheduled && it.id !in liveIds }.forEach { dao.deletePayment(it.id) }
+        }
+        dao.writePayments(merged)
     }
 
     private suspend fun <T> attempt(action: suspend () -> T): Result<T> = try {
