@@ -86,6 +86,9 @@ internal fun CouponDetailsDialog(data: Dashboard, close: () -> Unit, openBond: (
                 if (current.kind == CouponKind.OTHER) add("Другой или неизвестный тип купона")
                 current.matchedThrough?.let { add("${current.kind.label} · по календарю до ${dateLabel(it, true)}") }
                 if (current.rateIsEstimated) add("Ставка по сумме купона · ${current.rateLabel()} годовых")
+                current.forecast?.let {
+                    add("Прогноз · ${current.rateLabel()} годовых по данным ЦБ на ${dateLabel(it.asOf.toString(), true)}")
+                }
                 if (current.rate == null) add("Нет ставки на текущий купонный период")
             }
         }

@@ -205,7 +205,7 @@ internal class ReceiptHistory(
     val payments = matching.filterNot { it.unverified }.map { it.payment }.sortedByDescending { it.date }
 }
 
-class PortfolioMath(private val portfolio: Portfolio) {
+class PortfolioMath(private val portfolio: Portfolio, private val keyRates: KeyRateHistory = KeyRateHistory()) {
     private val trades = portfolio.trades.groupBy { it.isin }
         .mapValues { (_, rows) -> rows.groupBy { it.portfolioId }.values }
     private val firstTradeDates by lazy {
@@ -232,15 +232,34 @@ class PortfolioMath(private val portfolio: Portfolio) {
         val kind = bond.couponKind
         val date = currentCouponDate(bond, today) ?: return CurrentCoupon(kind, null)
         val rate = bond.coupon?.rate?.toBigDecimalOrNull()
-        if (rate == null) {
-            val estimate = estimateCouponRate(bond, today, date, remainingNominal(bond, today), payments[bond.isin].orEmpty())
-            return CurrentCoupon(kind, estimate, rateIsEstimated = estimate != null)
-        }
+        if (rate == null) return unpublishedCoupon(bond, today, date, kind)
         val published = CurrentCoupon(kind, rate)
         if (kind != CouponKind.OTHER) return published
         val nominal = remainingNominal(bond, today) ?: return published
         val through = matchingCouponHorizon(bond, today, rate, nominal, payments[bond.isin].orEmpty()) ?: return published
         return CurrentCoupon(CouponKind.INFERRED_FIXED, rate, through)
+    }
+
+    private fun unpublishedCoupon(bond: Bond, today: String, date: String, kind: CouponKind): CurrentCoupon {
+        val unknown = CurrentCoupon(kind, null)
+        val schedule = payments[bond.isin].orEmpty()
+        val payment = schedule.singleOrNull { it.kind == PaymentKind.COUPON && it.date == date } ?: return unknown
+        val start = payment.periodStart ?: return unknown
+        if (start > today || payment.requiresVerification(bond)) return unknown
+        if (schedule.any { it.kind != PaymentKind.COUPON && it.date > start && it.date < date }) return unknown
+        val from = LocalDate.parse(start)
+        val end = LocalDate.parse(date)
+        if (payment.amountPerBond != null) {
+            val rate = estimateCouponRate(payment, remainingNominal(bond, today), from, end) ?: return unknown
+            return CurrentCoupon(kind, rate, rateIsEstimated = true)
+        }
+        val terms = bond.coupon ?: return unknown
+        if (kind != CouponKind.FLOATING || !terms.usesKeyRate) return unknown
+        val spread = terms.spread?.toBigDecimalOrNull() ?: return unknown
+        val forecast = keyRates.forecast(from, end, LocalDate.parse(today)) ?: return unknown
+        val rate = forecast.average + spread
+        if (rate.signum() < 0) return unknown
+        return CurrentCoupon(kind, rate, forecast = forecast)
     }
 
     private fun currentCouponDate(bond: Bond, today: String): String? {

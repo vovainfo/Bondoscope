@@ -11,8 +11,11 @@ internal enum class CouponKind(val label: String) {
 
 internal data class CurrentCoupon(
     val kind: CouponKind, val rate: BigDecimal?, val matchedThrough: String? = null,
-    val rateIsEstimated: Boolean = false
+    val rateIsEstimated: Boolean = false, val forecast: KeyRateForecast? = null
 )
+
+internal val CouponTerms.usesKeyRate: Boolean
+    get() = benchmark.equals("RREFKEYR", ignoreCase = true)
 
 internal val CouponTerms.typeDescription: String?
     get() = details ?: bondType?.takeUnless { it.equals("Амортизируемая облигация", ignoreCase = true) }
@@ -30,18 +33,12 @@ internal val Bond.couponKind: CouponKind
 private const val MIN_MATCHING_COUPONS = 3
 private val annualPercentDays = BigDecimal(36500)
 
-internal fun estimateCouponRate(
-    bond: Bond, today: String, date: String, nominal: BigDecimal?, schedule: List<Payment>
-): BigDecimal? {
-    val payment = schedule.singleOrNull { it.kind == PaymentKind.COUPON && it.date == date } ?: return null
-    val start = payment.periodStart ?: return null
-    if (start > today || date <= today || payment.requiresVerification(bond)) return null
-    if (schedule.any { it.kind != PaymentKind.COUPON && it.date > start && it.date < date }) return null
+internal fun estimateCouponRate(payment: Payment, nominal: BigDecimal?, start: LocalDate, end: LocalDate): BigDecimal? {
     val periodNominal = payment.nominalBefore?.toBigDecimalOrNull()
     val balance = nominal ?: periodNominal ?: return null
     if (balance.signum() <= 0 || periodNominal != null && balance.compareTo(periodNominal) != 0) return null
     val amount = payment.amountPerBond?.toBigDecimalOrNull() ?: return null
-    val days = ChronoUnit.DAYS.between(LocalDate.parse(start), LocalDate.parse(date))
+    val days = ChronoUnit.DAYS.between(start, end)
     return (amount * annualPercentDays).divide(balance * days.toBigDecimal(), 8, RoundingMode.HALF_UP)
 }
 
@@ -98,6 +95,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
     val otherShare: BigDecimal?
     val inferredCount: Int
     val estimatedRateCount: Int
+    val forecastCount: Int
 
     init {
         var nominal = BigDecimal.ZERO
@@ -109,6 +107,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
         var withRate = 0
         var inferred = 0
         var estimated = 0
+        var forecasts = 0
         for (holding in holdings) {
             val weight = holding.couponWeight ?: continue
             nominal += weight
@@ -124,6 +123,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
             }
             val rate = coupon.rate ?: continue
             if (coupon.rateIsEstimated) estimated++
+            if (coupon.forecast != null) forecasts++
             weightedRates += weight * rate
             ratedNominal += weight
             withRate++
@@ -138,6 +138,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
         rateCount = withRate
         inferredCount = inferred
         estimatedRateCount = estimated
+        forecastCount = forecasts
     }
 }
 

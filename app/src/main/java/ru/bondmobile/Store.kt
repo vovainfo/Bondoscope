@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
@@ -42,6 +43,8 @@ interface PortfolioDao {
     @Query("SELECT * FROM payments") suspend fun payments(): List<Payment>
     @Query("SELECT * FROM payments WHERE isin = :isin") suspend fun payments(isin: String): List<Payment>
     @Query("SELECT * FROM quotes") suspend fun quotes(): List<Quote>
+    @Query("SELECT * FROM key_rates") fun keyRates(): Flow<List<KeyRateDay>>
+    @Query("SELECT MAX(date) FROM key_rates") suspend fun lastKeyRateDate(): String?
     @Query("SELECT * FROM quotes WHERE isin = :isin AND date >= :from")
     suspend fun recentQuotes(isin: String, from: String): List<Quote>
 
@@ -50,11 +53,12 @@ interface PortfolioDao {
     @Upsert suspend fun writeTrades(values: List<Trade>)
     @Upsert suspend fun writePayments(values: List<Payment>)
     @Upsert suspend fun writeQuotes(values: List<Quote>)
+    @Upsert suspend fun writeKeyRates(values: List<KeyRateDay>)
     @Query("DELETE FROM trades WHERE id = :id") suspend fun deleteTrade(id: String)
     @Query("DELETE FROM payments WHERE id = :id") suspend fun deletePayment(id: String)
 }
 
-@Database(entities = [Bond::class, Trade::class, Payment::class, Quote::class, NamedPortfolio::class], version = 7)
+@Database(entities = [Bond::class, Trade::class, Payment::class, Quote::class, NamedPortfolio::class, KeyRateDay::class], version = 8)
 abstract class BondDatabase : RoomDatabase() {
     abstract fun portfolio(): PortfolioDao
 }
@@ -122,6 +126,12 @@ internal val migrateCouponTerms = object : Migration(6, 7) {
     }
 }
 
+internal val migrateKeyRates = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE key_rates (date TEXT NOT NULL PRIMARY KEY, percent TEXT NOT NULL)")
+    }
+}
+
 class BondApplication : Application() {
     internal val issDiagnostics by lazy {
         IssDiagnosticLog(getSharedPreferences("iss-diagnostics", Context.MODE_PRIVATE))
@@ -130,7 +140,7 @@ class BondApplication : Application() {
     val repository by lazy {
         PortfolioRepository(Room.databaseBuilder(this, BondDatabase::class.java, "portfolio.db")
             .addMigrations(migratePortfolios, migrateDefaultStatus, migrateOffers, migrateOfferDetails, migrateDefaultDates,
-                migrateCouponTerms)
+                migrateCouponTerms, migrateKeyRates)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) = seedDefaultPortfolio(db)
             }).build(), Moex(issDiagnostics::record))
@@ -187,6 +197,7 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
     private val refreshLock = Mutex()
     private val progress = MutableStateFlow<QuoteRefreshProgress?>(null)
     internal val quoteRefreshProgress = progress.asStateFlow()
+    internal val keyRates = dao.keyRates().map(::KeyRateHistory)
     val portfolio = database.invalidationTracker.createFlow("bonds", "trades", "payments", "quotes", "portfolios")
         .conflate()
         .map { snapshot() }
@@ -286,6 +297,7 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
                 val bonds = dao.bonds().filter { it.isin in active && (onlyIsin == null || it.isin == onlyIsin) }
                 val errors = linkedSetOf<String>()
                 var registry: Result<DefaultRegistry>? = null
+                var checkedKeyRate = false
                 bonds.forEachIndexed { index, original ->
                     fun stage(value: QuoteRefreshStage) {
                         progress.value = QuoteRefreshProgress(index, bonds.size, value)
@@ -295,6 +307,10 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
                         stage(QuoteRefreshStage.MARKET_DATA)
                     }
                     errors += update.errors
+                    if (!checkedKeyRate && update.bond.coupon?.usesKeyRate == true) {
+                        checkedKeyRate = true
+                        if (attempt { refreshKeyRates(marketToday()) }.isFailure) errors += "история ключевой ставки ЦБ"
+                    }
                     val events = if (update.bond.hasDefaultHistory) {
                         if (registry == null) {
                             stage(QuoteRefreshStage.DEFAULTS)
@@ -313,6 +329,13 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
                 progress.value = null
             }
         }
+    }
+
+    private suspend fun refreshKeyRates(today: LocalDate) {
+        val last = dao.lastKeyRateDate()?.let(LocalDate::parse)
+        if (last != null && last >= today) return
+        val rows = BankOfRussia.history(last ?: BankOfRussia.firstDay, today)
+        dao.writeKeyRates(rows)
     }
 
     private suspend fun loadBond(

@@ -62,13 +62,13 @@ private fun percentLabel(value: BigDecimal?, estimated: Boolean = false, decimal
     prefix + it.setScale(decimals, RoundingMode.HALF_UP).toPlainString().replace('.', ',') + "\u00a0%"
 } ?: "—"
 
-internal fun CurrentCoupon.rateLabel() = percentLabel(rate, rateIsEstimated, if (rateIsEstimated) 1 else 2)
+internal fun CurrentCoupon.rateLabel() = percentLabel(rate, rateIsEstimated || forecast != null, if (rateIsEstimated) 1 else 2)
 
 private fun Bond.couponTypeLabel(kind: CouponKind) =
     if (kind == CouponKind.OTHER) coupon?.typeDescription ?: kind.label else kind.label
 
 internal val CouponTerms.benchmarkLabel: String?
-    get() = if (benchmark.equals("RREFKEYR", ignoreCase = true)) "Ключевая ставка ЦБ" else benchmark
+    get() = if (usesKeyRate) "Ключевая ставка ЦБ" else benchmark
 
 internal fun Bond.couponFormula(): String? {
     val benchmark = coupon?.benchmarkLabel ?: return null
@@ -81,7 +81,8 @@ internal fun Bond.couponFormula(): String? {
 internal fun Bond.couponLabel(current: CurrentCoupon): String = buildList {
     add(couponTypeLabel(current.kind))
     if (current.rate != null) add("${current.rateLabel()} годовых")
-    if (current.rateIsEstimated || current.rate == null) couponFormula()?.let { add(it) }
+    if (current.forecast != null) add("прогноз")
+    if (current.rateIsEstimated || current.forecast != null || current.rate == null) couponFormula()?.let { add(it) }
     if (size == 1) add("ставка неизвестна")
 }.joinToString(" · ")
 
@@ -103,7 +104,8 @@ private fun CouponSummaryRows(summary: CouponSummary, holdings: List<Holding>, d
     }
     val count = holdings.size
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        SummaryPercent("Средневзвешенная ставка купона", summary.averageRate, summary.estimatedRateCount > 0)
+        val approximate = summary.estimatedRateCount > 0 || summary.forecastCount > 0
+        SummaryPercent("Средневзвешенная ставка купона", summary.averageRate, approximate)
         if (summary.fixedShare != null) {
             val shares = buildList {
                 if (summary.fixedShare.signum() > 0 || summary.floatingShare?.signum() == 1) {
@@ -114,8 +116,9 @@ private fun CouponSummaryRows(summary: CouponSummary, holdings: List<Holding>, d
             }
             Text(shares.joinToString("  ·  "), color = Mint, style = MaterialTheme.typography.bodySmall)
         }
-        if (summary.rateCount < count || summary.otherShare != null || summary.inferredCount > 0 || summary.estimatedRateCount > 0) {
+        if (summary.rateCount < count || summary.otherShare != null || summary.inferredCount > 0 || approximate) {
             val coverage = buildList {
+                if (summary.forecastCount > 0) add("Прогнозных ставок · ${summary.forecastCount}")
                 if (summary.estimatedRateCount > 0) add("Расчётных ставок · ${summary.estimatedRateCount}")
                 if (summary.inferredCount > 0) add("Расчётных фиксов · ${summary.inferredCount}")
                 if (summary.rateCount == 0) add("Нет данных для расчёта ставки")
@@ -701,7 +704,12 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
                 } else {
                     InfoRow("Тип купона", typeLabel)
                 }
-                InfoRow("Ставка купона, годовых", current.rateLabel())
+                InfoRow(if (current.forecast != null) "Прогноз купона, годовых" else "Ставка купона, годовых", current.rateLabel())
+                current.forecast?.let { forecast ->
+                    Text("Средняя ключевая ставка за период · ${percentLabel(forecast.average)}. " +
+                        "Данные ЦБ по ${dateLabel(forecast.asOf.toString(), true)}. Далее ставка считается неизменной.",
+                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
                 if (current.rateIsEstimated) {
                     Text("Ставка рассчитана по сумме выплаты за текущий купонный период.",
                         color = Muted, style = MaterialTheme.typography.bodySmall)

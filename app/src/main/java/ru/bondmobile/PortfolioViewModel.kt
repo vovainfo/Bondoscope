@@ -26,11 +26,12 @@ import java.time.ZonedDateTime
 data class Dashboard(
     val allPortfolio: Portfolio,
     val today: LocalDate = marketToday(),
-    val selectedId: String? = null
+    val selectedId: String? = null,
+    val keyRates: KeyRateHistory = KeyRateHistory()
 ) {
     val selectedAccount = allPortfolio.accounts.find { it.id == selectedId }
     val portfolio = allPortfolio.scoped(selectedAccount?.id)
-    val math = PortfolioMath(portfolio)
+    val math = PortfolioMath(portfolio, keyRates)
     val overview = math.overview(today)
     private val currentCoupons = portfolio.bonds.associate { it.isin to math.currentCoupon(it, today.toString()) }
     internal fun currentCoupon(bond: Bond) = currentCoupons.getValue(bond.isin)
@@ -62,7 +63,8 @@ class PortfolioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    val dashboard = combine(repository.portfolio, marketDates, selectedPortfolio, ::Dashboard).flowOn(Dispatchers.Default)
+    val dashboard = combine(repository.portfolio, marketDates, selectedPortfolio, repository.keyRates, ::Dashboard)
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Dashboard(Portfolio()))
     internal val quoteRefreshProgress = repository.quoteRefreshProgress
     val message = _message.asStateFlow()
@@ -88,7 +90,7 @@ class PortfolioViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val errors = repository.refresh(isin)
                 if (errors.isNotEmpty()) {
-                    _message.value = "Часть данных Мосбиржи недоступна: ${errors.distinct().take(3).joinToString(", ")}."
+                    _message.value = "Не удалось обновить часть данных: ${errors.distinct().take(3).joinToString(", ")}."
                 } else if (!quiet) {
                     _message.value = "Данные обновлены"
                 }
