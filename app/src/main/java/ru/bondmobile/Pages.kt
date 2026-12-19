@@ -296,7 +296,7 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
                 "Добавить покупку", add)
         } else {
             item {
-                HistoryChart(total.points, ::openDetails) { start, end ->
+                HistoryChart(total.points, data.keyRates, ::openDetails) { start, end ->
                     periodStart = start.toString()
                     periodEnd = end.toString()
                 }
@@ -429,17 +429,18 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
 
 @Composable
 private fun HistoryChart(
-    points: List<PortfolioPoint>, openDetails: (LocalDate, BreakdownKind) -> Unit, openPeriod: (LocalDate, LocalDate) -> Unit
+    points: List<PortfolioPoint>, keyRates: KeyRateHistory,
+    openDetails: (LocalDate, BreakdownKind) -> Unit, openPeriod: (LocalDate, LocalDate) -> Unit
 ) {
     var showResult by rememberSaveable { mutableStateOf(false) }
     var range by rememberSaveable { mutableStateOf(90) }
     var selected by remember(points, range, showResult) { mutableStateOf<Int?>(null) }
     val visible = remember(points, range) { if (range == 0) points else points.takeLast(range) }
-    val line = remember(visible, showResult) {
+    val line = remember(visible, showResult, keyRates) {
         visible.map {
             if (showResult) LinePoint(it.date, it.result, it.resultIsPartial || it.resultUsesEstimatedValuation)
             else LinePoint(it.date, it.cleanValue, it.cleanValueIsPartial || it.usesEstimatedCleanPrice,
-                partial = it.cleanValueIsPartial, pricePercent = it.weightedPricePercent)
+                partial = it.cleanValueIsPartial, pricePercent = it.weightedPricePercent, keyRate = keyRates.rateOn(it.date))
         }
     }
     val firstKnown = remember(line) { line.indexOfFirst { it.value != null } }
@@ -465,6 +466,11 @@ private fun HistoryChart(
                 if (!showResult) {
                     Text("Средневзвешенная цена · ${percentLabel(selectedPoint.weightedPricePercent)}",
                         style = MaterialTheme.typography.bodyMedium, color = priceLineColor)
+                    val lastDate = keyRates.lastDate
+                    val source = if (lastDate != null && selectedPoint.date > lastDate)
+                        " · на ${dateLabel(lastDate.toString(), true)}" else ""
+                    Text("Ключевая ставка ЦБ · ${percentLabel(line[activeIndex].keyRate)}$source",
+                        style = MaterialTheme.typography.bodyMedium, color = keyRateColor)
                 }
             }
             if (showResult && selectedPoint.resultIsPartial) {
@@ -486,7 +492,7 @@ private fun HistoryChart(
                 Text("Точка включает расчётную стоимость", color = Amber, style = MaterialTheme.typography.bodySmall)
             }
             val description = if (showResult) "График финансового результата"
-                else "График стоимости портфеля без НКД в рублях и средневзвешенной цены в процентах"
+                else "Стоимость портфеля без НКД в рублях, средневзвешенная цена и ключевая ставка ЦБ в процентах"
             LineChart(line, activeIndex, ChartUnit.RUBLES, description) { selected = it }
         }
         ChartPeriodPicker(range) { range = it }

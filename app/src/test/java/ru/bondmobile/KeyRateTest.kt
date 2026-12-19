@@ -27,6 +27,17 @@ class KeyRateTest {
         PortfolioMath(portfolio.copy(bonds = listOf(issue), payments = events), history).currentCoupon(issue, day.toString())
 
     @Test
+    fun chartUsesEffectiveRatesAndNeverBackfillsBeforeFirstObservation() {
+        fun rate(date: String) = history.rateOn(LocalDate.parse(date))?.toPlainString()
+        assertNull(rate("2026-03-05"))
+        assertEquals("14", rate("2026-03-06"))
+        assertEquals("14", rate("2026-03-08"))
+        assertEquals("16", rate("2026-03-09"))
+        assertEquals("15", rate("2026-03-10"))
+        assertEquals("5", rate("2026-03-12"))
+    }
+
+    @Test
     fun usesCalendarDaysAcrossWeekendsAndIgnoresObservationsAfterToday() {
         // Sat/Sun at 14%, Mon at 16%, Tue/Wed at 15%. Thursday's payment date is excluded.
         val result = current()

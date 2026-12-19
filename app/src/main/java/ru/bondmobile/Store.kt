@@ -297,7 +297,6 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
                 val bonds = dao.bonds().filter { it.isin in active && (onlyIsin == null || it.isin == onlyIsin) }
                 val errors = linkedSetOf<String>()
                 var registry: Result<DefaultRegistry>? = null
-                var checkedKeyRate = false
                 bonds.forEachIndexed { index, original ->
                     fun stage(value: QuoteRefreshStage) {
                         progress.value = QuoteRefreshProgress(index, bonds.size, value)
@@ -307,8 +306,7 @@ class PortfolioRepository(private val database: BondDatabase, private val moex: 
                         stage(QuoteRefreshStage.MARKET_DATA)
                     }
                     errors += update.errors
-                    if (!checkedKeyRate && update.bond.coupon?.usesKeyRate == true) {
-                        checkedKeyRate = true
+                    if (index == 0) {
                         if (attempt { refreshKeyRates(marketToday()) }.isFailure) errors += "история ключевой ставки ЦБ"
                     }
                     val events = if (update.bond.hasDefaultHistory) {

@@ -31,6 +31,15 @@ class ChartScaleTest {
     }
 
     @Test
+    fun keepsPriceAndKeyRateLabelsOnIndependentScales() {
+        val prices = ChartScale(BigDecimal("98.5"), BigDecimal("100.5"), ChartUnit.PERCENT)
+        val rates = ChartScale(BigDecimal("14"), BigDecimal("16"), ChartUnit.PERCENT)
+        assertEquals(listOf("100,5", "99,5", "98,5").map { "$it\u00a0%" }, prices.percentLabels())
+        assertEquals(listOf("16", "15", "14").map { "$it\u00a0%" }, rates.percentLabels())
+        assertEquals(prices.y(BigDecimal("99.5"), 190f, 18f), rates.y(BigDecimal("15"), 190f, 18f), 0.01f)
+    }
+
+    @Test
     fun keepsLabelsDistinctForConstantValuesAndSmallRanges() {
         val ranges = listOf("0" to "0", "120" to "120", "-150" to "-150", "1000000.01" to "1000000.03", "1" to "2")
         for ((low, high) in ranges) {

@@ -24,10 +24,13 @@ class KeyRateHistory(days: List<KeyRateDay> = emptyList()) {
         days.forEach { put(LocalDate.parse(it.date), it.percent.toBigDecimal()) }
     }
 
+    internal fun rateOn(date: LocalDate): BigDecimal? = rates.floorEntry(date)?.value
+    internal val lastDate: LocalDate? get() = if (rates.isEmpty()) null else rates.lastKey()
+
     internal fun forecast(start: LocalDate, end: LocalDate, today: LocalDate): KeyRateForecast? {
         if (start > today || end <= today) return null
         val latest = rates.floorKey(today) ?: return null
-        var rate = rates.floorEntry(start)?.value ?: return null
+        var rate = rateOn(start) ?: return null
         var since = start
         var sum = BigDecimal.ZERO
         // Each change takes effect on its date. Carry the last observed rate through the remaining days.
