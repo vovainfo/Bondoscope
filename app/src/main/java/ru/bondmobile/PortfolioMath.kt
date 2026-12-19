@@ -71,6 +71,9 @@ data class PortfolioPoint(
     val issuesTracked: Int,
     val cleanValue: BigDecimal?,
     val weightedPricePercent: BigDecimal?,
+    val weightedCouponRate: BigDecimal?,
+    val positionsWithCouponRate: Int,
+    val couponRateIsApproximate: Boolean,
     val positionsWithCleanValue: Int,
     val usesEstimatedCleanPrice: Boolean
 ) {
@@ -217,6 +220,10 @@ class PortfolioMath(private val portfolio: Portfolio, private val keyRates: KeyR
     private val payments = portfolio.payments.filter {
         it.isScheduled && bonds[it.isin]?.currency?.isRubles() != false
     }.groupBy { it.isin }
+    private val couponPeriods = payments.mapValues { (_, rows) ->
+        rows.filter { it.kind == PaymentKind.COUPON }.groupBy { it.date }
+            .mapValuesTo(java.util.TreeMap()) { it.value.singleOrNull() }
+    }
     private val closures = payments.mapNotNull { (isin, schedule) ->
         schedule.redemptionDate(bonds[isin])?.let { isin to it }
     }.toMap()
@@ -231,8 +238,8 @@ class PortfolioMath(private val portfolio: Portfolio, private val keyRates: KeyR
     internal fun currentCoupon(bond: Bond, today: String): CurrentCoupon {
         val kind = bond.couponKind
         val date = currentCouponDate(bond, today) ?: return CurrentCoupon(kind, null)
-        val rate = bond.coupon?.rate?.toBigDecimalOrNull()
-        if (rate == null) return unpublishedCoupon(bond, today, date, kind)
+        val rate = bond.coupon?.takeIf { it.paymentDate == date }?.rate?.toBigDecimalOrNull()
+        if (rate == null) return calendarCoupon(bond, today, date, remainingNominal(bond, today))
         val published = CurrentCoupon(kind, rate)
         if (kind != CouponKind.OTHER) return published
         val nominal = remainingNominal(bond, today) ?: return published
@@ -240,20 +247,31 @@ class PortfolioMath(private val portfolio: Portfolio, private val keyRates: KeyR
         return CurrentCoupon(CouponKind.INFERRED_FIXED, rate, through)
     }
 
-    private fun unpublishedCoupon(bond: Bond, today: String, date: String, kind: CouponKind): CurrentCoupon {
+    internal fun historicalCoupon(holding: Holding, day: String): CurrentCoupon {
+        val bond = holding.bond
+        val date = couponPeriods[bond.isin]?.higherKey(day)
+            ?: return CurrentCoupon(bond.couponKind, null)
+        return calendarCoupon(bond, day, date, holding.clean.nominal)
+    }
+
+    private fun calendarCoupon(bond: Bond, today: String, date: String, nominal: BigDecimal?): CurrentCoupon {
+        val kind = bond.couponKind
         val unknown = CurrentCoupon(kind, null)
-        val schedule = payments[bond.isin].orEmpty()
-        val payment = schedule.singleOrNull { it.kind == PaymentKind.COUPON && it.date == date } ?: return unknown
+        val payment = couponPeriods[bond.isin]?.get(date) ?: return unknown
         val start = payment.periodStart ?: return unknown
-        if (start > today || payment.requiresVerification(bond)) return unknown
+        if (start > today || payment.requiresVerification(bond) || bond.maturity?.let { date > it } == true) return unknown
+        val samePeriod = bond.coupon?.takeIf { it.paymentDate == date }
+        val published = samePeriod?.rate ?: payment.couponRate
+        if (published != null) return CurrentCoupon(kind, published.toBigDecimalOrNull())
+        val schedule = payments[bond.isin].orEmpty()
         if (schedule.any { it.kind != PaymentKind.COUPON && it.date > start && it.date < date }) return unknown
         val from = LocalDate.parse(start)
         val end = LocalDate.parse(date)
         if (payment.amountPerBond != null) {
-            val rate = estimateCouponRate(payment, remainingNominal(bond, today), from, end) ?: return unknown
+            val rate = estimateCouponRate(payment, nominal, from, end) ?: return unknown
             return CurrentCoupon(kind, rate, rateIsEstimated = true)
         }
-        val terms = bond.coupon ?: return unknown
+        val terms = samePeriod ?: return unknown
         if (kind != CouponKind.FLOATING || !terms.usesKeyRate) return unknown
         val spread = terms.spread?.toBigDecimalOrNull() ?: return unknown
         val forecast = keyRates.forecast(from, end, LocalDate.parse(today)) ?: return unknown
@@ -262,14 +280,11 @@ class PortfolioMath(private val portfolio: Portfolio, private val keyRates: KeyR
         return CurrentCoupon(kind, rate, forecast = forecast)
     }
 
-    private fun currentCouponDate(bond: Bond, today: String): String? {
-        val date = bond.coupon?.paymentDate ?: return null
-        if (date <= today || bond.maturity?.let { date > it } == true) return null
-        // The exchange can switch to the next period ahead of the actual payment date.
-        if (payments[bond.isin].orEmpty().any {
-                it.kind == PaymentKind.COUPON && it.date > today && it.date < date
-            }) return null
-        return date
+    internal fun currentCouponDate(bond: Bond, today: String): String? {
+        val announced = bond.coupon?.paymentDate?.takeIf { it > today }
+        val scheduled = couponPeriods[bond.isin]?.higherKey(today)
+        val date = listOfNotNull(announced, scheduled).minOrNull() ?: return null
+        return date.takeUnless { bond.maturity != null && date > bond.maturity }
     }
 
     fun tradeValue(trade: Trade): BigDecimal? {
@@ -472,6 +487,9 @@ class PortfolioMath(private val portfolio: Portfolio, private val keyRates: KeyR
                 }
             }
             if (portfolio.trades.isNotEmpty()) {
+                val coupons = CouponSummary(active) { holding ->
+                    if (day == today) currentCoupon(holding.bond, key) else historicalCoupon(holding, key)
+                }
                 val knownCleanValue = cleanValue.takeIf { active.isEmpty() || positionsWithCleanValue > 0 }
                 val knownAccruedValue = accruedValue.takeIf { active.isEmpty() || positionsWithAccrued > 0 }
                 series += PortfolioPoint(
@@ -488,6 +506,9 @@ class PortfolioMath(private val portfolio: Portfolio, private val keyRates: KeyR
                     cleanValue = knownCleanValue,
                     weightedPricePercent = if (valuedNominal.signum() > 0)
                         cleanValue.movePointRight(2).divide(valuedNominal, 6, RoundingMode.HALF_UP) else null,
+                    weightedCouponRate = coupons.averageRate,
+                    positionsWithCouponRate = coupons.rateCount,
+                    couponRateIsApproximate = coupons.estimatedRateCount > 0 || coupons.forecastCount > 0,
                     positionsWithCleanValue = positionsWithCleanValue,
                     usesEstimatedCleanPrice = usesEstimatedCleanPrice
                 )

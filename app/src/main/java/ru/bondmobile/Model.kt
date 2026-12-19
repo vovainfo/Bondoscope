@@ -134,7 +134,8 @@ data class Payment(
     // Retained for older databases and backup files.
     val receivedDate: String? = null,
     val receivedAmount: String? = null,
-    val defaultDueDate: String? = null
+    val defaultDueDate: String? = null,
+    val couponRate: String? = null
 ) {
     val isScheduled: Boolean get() = source == "MOEX"
 

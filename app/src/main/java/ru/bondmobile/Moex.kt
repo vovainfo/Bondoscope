@@ -186,11 +186,17 @@ class Moex(private val recordFailure: (String) -> Unit = {}) {
     }
 
     suspend fun calendar(bond: Bond): BondCalendar = coroutineScope {
-        val path = "/securities/${bond.isin}/bondization.json"
-        val alternative = "/statistics/engines/stock/markets/bonds/bondization/${bond.isin}.json"
+        // For OFZ, ISS can return an empty calendar when addressed by ISIN instead of SECID.
+        val code = segment(bond.secid)
+        val path = "/securities/$code/bondization.json"
+        val alternative = "/statistics/engines/stock/markets/bonds/bondization/$code.json"
         suspend fun read(block: String): List<JSONObject>? = try {
             logIssFailures(block) {
-                try { pages(path, block) } catch (_: MissingIssTable) { pages(alternative, block) }
+                val rows = try { pages(path, block) } catch (_: MissingIssTable) { pages(alternative, block) }
+                if (rows.any { it.str("isin")?.let { isin -> isin != bond.isin } == true }) {
+                    throw IssResponseException("ISIN календаря не совпадает с выпуском")
+                }
+                rows
             }
         } catch (_: IOException) {
             null
@@ -236,6 +242,7 @@ class Moex(private val recordFailure: (String) -> Unit = {}) {
                 recordDate = row.str("recorddate").asDate(),
                 amountPerBond = row.rubleAmount(),
                 periodStart = period,
+                couponRate = row.number("valueprc"),
                 nominalBefore = row.number("facevalue")?.takeIf { row.str("faceunit")?.isRubles() == true }
             )
         }

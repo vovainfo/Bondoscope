@@ -43,7 +43,7 @@ object Backup {
                     "recordDate" to it.recordDate, "amountPerBond" to it.amountPerBond,
                     "periodStart" to it.periodStart, "nominalBefore" to it.nominalBefore, "source" to it.source,
                     "receivedDate" to it.receivedDate, "receivedAmount" to it.receivedAmount,
-                    "defaultDueDate" to it.defaultDueDate)
+                    "defaultDueDate" to it.defaultDueDate, "couponRate" to it.couponRate)
             },
             "quotes" to array(portfolio.quotes) {
                 obj("isin" to it.isin, "date" to it.date, "cleanPercent" to it.cleanPercent,
@@ -112,7 +112,7 @@ object Backup {
             Payment(text("id", 160), isin(), PaymentKind.valueOf(text("kind", 20)),
                 date, day("recordDate"), number("amountPerBond"),
                 day("periodStart"), number("nominalBefore"), source, received, receivedAmount,
-                day("defaultDueDate")?.also { require(it in date..maxTradeDate) })
+                day("defaultDueDate")?.also { require(it in date..maxTradeDate) }, number("couponRate"))
         }
         val quotes = root.list("quotes", 200_000) {
             val date = day("date") ?: error("В котировке пропущена дата")

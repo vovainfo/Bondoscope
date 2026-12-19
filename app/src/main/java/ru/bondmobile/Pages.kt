@@ -16,12 +16,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -98,7 +102,7 @@ private fun SummaryPercent(label: String, value: BigDecimal?, estimated: Boolean
 @Composable
 private fun CouponSummaryRows(summary: CouponSummary, holdings: List<Holding>, details: () -> Unit) {
     if (holdings.isEmpty()) return
-    if (holdings.all { it.bond.coupon == null }) {
+    if (summary.rateCount == 0 && holdings.all { it.bond.coupon == null }) {
         DetailLink("Условия купонов не загружены · Подробнее", Mint, details)
         return
     }
@@ -404,9 +408,7 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
             dismiss()
             openBond(isin)
         }
-        if (breakdown == BreakdownKind.COUPON) {
-            CouponDetailsDialog(data, dismiss, showBond)
-        } else if (breakdown == BreakdownKind.RESULT) {
+        if (breakdown == BreakdownKind.RESULT) {
             val exclusions by produceState<List<ResultExclusion>?>(null, data, day) {
                 value = null
                 value = withContext(Dispatchers.Default) {
@@ -421,9 +423,24 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
                     if (day == data.today) total.holdings else data.math.holdingsAt(day)
                 }
             }
-            ValuationDetailsDialog(details, day.takeUnless { it == data.today }, dismiss, showBond,
+            if (breakdown == BreakdownKind.COUPON) CouponDetailsDialog(data, details, day, dismiss, showBond)
+            else ValuationDetailsDialog(details, day.takeUnless { it == data.today }, dismiss, showBond,
                 withoutAccrued = breakdown == BreakdownKind.CLEAN)
         }
+    }
+}
+
+@Composable
+private fun HistoryToggle(label: String, value: String, color: Color, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = change)
+        .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Checkbox(checked, onCheckedChange = null, modifier = Modifier.size(20.dp),
+            colors = CheckboxDefaults.colors(checkedColor = color))
+        val tint = if (checked) color else Muted
+        Text(label, Modifier.weight(1f), color = tint, style = MaterialTheme.typography.bodyMedium,
+            textDecoration = if (checked) TextDecoration.None else TextDecoration.LineThrough)
+        Text(value, color = tint, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -433,44 +450,63 @@ private fun HistoryChart(
     openDetails: (LocalDate, BreakdownKind) -> Unit, openPeriod: (LocalDate, LocalDate) -> Unit
 ) {
     var showResult by rememberSaveable { mutableStateOf(false) }
+    var showAmount by rememberSaveable { mutableStateOf(true) }
+    var showPrice by rememberSaveable { mutableStateOf(true) }
+    var showCoupon by rememberSaveable { mutableStateOf(true) }
+    var showKey by rememberSaveable { mutableStateOf(true) }
     var range by rememberSaveable { mutableStateOf(90) }
     var selected by remember(points, range, showResult) { mutableStateOf<Int?>(null) }
     val visible = remember(points, range) { if (range == 0) points else points.takeLast(range) }
-    val line = remember(visible, showResult, keyRates) {
+    val line = remember(visible, showResult, keyRates, showAmount, showPrice, showCoupon, showKey) {
         visible.map {
             if (showResult) LinePoint(it.date, it.result, it.resultIsPartial || it.resultUsesEstimatedValuation)
-            else LinePoint(it.date, it.cleanValue, it.cleanValueIsPartial || it.usesEstimatedCleanPrice,
-                partial = it.cleanValueIsPartial, pricePercent = it.weightedPricePercent, keyRate = keyRates.rateOn(it.date))
+            else LinePoint(it.date, it.cleanValue.takeIf { showAmount }, it.cleanValueIsPartial || it.usesEstimatedCleanPrice,
+                partial = it.cleanValueIsPartial, pricePercent = it.weightedPricePercent.takeIf { showPrice },
+                keyRate = if (showKey) keyRates.rateOn(it.date) else null,
+                couponRate = it.weightedCouponRate.takeIf { showCoupon })
         }
     }
-    val firstKnown = remember(line) { line.indexOfFirst { it.value != null } }
-    val lastKnown = remember(line) { line.indexOfLast { it.value != null } }
+    val firstKnown = remember(visible) { visible.indexOfFirst { it.cleanValue != null } }
+    val lastKnown = remember(visible) { visible.indexOfLast { it.cleanValue != null } }
+    val lastVisible = remember(line) { line.indexOfLast { it.hasValue } }
+    val showValuation = !showResult && (showAmount || showPrice)
     Sheet {
         Text("Динамика", style = MaterialTheme.typography.titleLarge)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(!showResult, { showResult = false }, { Text("Стоимость без НКД") })
             FilterChip(showResult, { showResult = true }, { Text("Результат") })
         }
-        if (lastKnown == -1) {
-            val message = if (showResult) "График появится, когда будет достаточно котировок и данных о сделках."
-                else "За этот период нет данных для оценки позиций."
-            Text(message, color = Muted)
+        if (visible.isEmpty() || showResult && lastVisible == -1) {
+            Text("График появится, когда будет достаточно котировок и данных о сделках.", color = Muted)
         } else {
-            val activeIndex = selected ?: lastKnown
+            val activeIndex = selected ?: lastVisible.takeIf { it >= 0 } ?: visible.lastIndex
             val selectedPoint = visible[activeIndex]
             val amount = line[activeIndex].value
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("${dateLabel(selectedPoint.date.toString(), short = true)}  ·  ${rubles(amount)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (showResult) Ink else if (selectedPoint.cleanValueIsPartial) Amber else Forest)
-                if (!showResult) {
-                    Text("Средневзвешенная цена · ${percentLabel(selectedPoint.weightedPricePercent)}",
-                        style = MaterialTheme.typography.bodyMedium, color = priceLineColor)
+            val date = dateLabel(selectedPoint.date.toString(), short = true)
+            if (showResult) {
+                Text("$date  ·  ${rubles(amount)}", style = MaterialTheme.typography.titleMedium)
+            } else {
+                Column {
+                    Text(date, style = MaterialTheme.typography.titleMedium)
+                    HistoryToggle("Стоимость без НКД", rubles(selectedPoint.cleanValue),
+                        if (selectedPoint.cleanValueIsPartial) Amber else Forest, showAmount) { showAmount = it }
+                    HistoryToggle("Средневзвешенная цена", percentLabel(selectedPoint.weightedPricePercent),
+                        priceLineColor, showPrice) { showPrice = it }
+                    HistoryToggle("Средневзвешенный купон",
+                        percentLabel(selectedPoint.weightedCouponRate, selectedPoint.couponRateIsApproximate),
+                        couponLineColor, showCoupon) { showCoupon = it }
+                    HistoryToggle("Ключевая ставка ЦБ", percentLabel(keyRates.rateOn(selectedPoint.date)),
+                        keyRateColor, showKey) { showKey = it }
                     val lastDate = keyRates.lastDate
-                    val source = if (lastDate != null && selectedPoint.date > lastDate)
-                        " · на ${dateLabel(lastDate.toString(), true)}" else ""
-                    Text("Ключевая ставка ЦБ · ${percentLabel(line[activeIndex].keyRate)}$source",
-                        style = MaterialTheme.typography.bodyMedium, color = keyRateColor)
+                    if (showKey && lastDate != null && selectedPoint.date > lastDate) {
+                        Text("Данные ЦБ на ${dateLabel(lastDate.toString(), true)}", color = Muted,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (showCoupon && (selectedPoint.positionsWithCouponRate < selectedPoint.openPositions ||
+                        selectedPoint.couponRateIsApproximate)) {
+                    DetailLink("Купон по ${selectedPoint.positionsWithCouponRate} из ${selectedPoint.openPositions} позиций",
+                        couponLineColor) { openDetails(selectedPoint.date, BreakdownKind.COUPON) }
                 }
             }
             if (showResult && selectedPoint.resultIsPartial) {
@@ -478,12 +514,12 @@ private fun HistoryChart(
                     openDetails(selectedPoint.date, BreakdownKind.RESULT)
                 }
             }
-            if (!showResult && selectedPoint.cleanValueIsPartial) {
+            if (showValuation && selectedPoint.cleanValueIsPartial) {
                 DetailLink("Частичная стоимость · ${selectedPoint.positionsWithCleanValue} из ${selectedPoint.openPositions} позиций", Amber) {
                     openDetails(selectedPoint.date, BreakdownKind.CLEAN)
                 }
             }
-            if (!showResult && selectedPoint.usesEstimatedCleanPrice) {
+            if (showValuation && selectedPoint.usesEstimatedCleanPrice) {
                 DetailLink("Точка включает расчётную цену", Amber) {
                     openDetails(selectedPoint.date, BreakdownKind.CLEAN)
                 }
@@ -491,12 +527,15 @@ private fun HistoryChart(
             if (showResult && selectedPoint.resultUsesEstimatedValuation && amount != null) {
                 Text("Точка включает расчётную стоимость", color = Amber, style = MaterialTheme.typography.bodySmall)
             }
-            val description = if (showResult) "График финансового результата"
-                else "Стоимость портфеля без НКД в рублях, средневзвешенная цена и ключевая ставка ЦБ в процентах"
-            LineChart(line, activeIndex, ChartUnit.RUBLES, description) { selected = it }
+            if (lastVisible >= 0) {
+                val description = if (showResult) "График финансового результата" else "Динамика выбранных показателей портфеля"
+                LineChart(line, activeIndex, ChartUnit.RUBLES, description) { selected = it }
+            } else if (!showAmount && !showPrice && !showCoupon && !showKey) {
+                Text("Нажмите на название показателя, чтобы показать линию.", color = Muted)
+            } else Text("За этот период нет данных для выбранных линий.", color = Muted)
         }
         ChartPeriodPicker(range) { range = it }
-        if (!showResult && firstKnown >= 0 && lastKnown > firstKnown) {
+        if (showValuation && firstKnown >= 0 && lastKnown > firstKnown) {
             TextButton(onClick = { openPeriod(line[firstKnown].date, line[lastKnown].date) }) {
                 Text("Подробнее")
                 Glyph(Symbol.NEXT, color = Forest)
@@ -727,7 +766,7 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
                 val formula = bond.couponFormula()
                 if (formula != null) Text("Формула купона · $formula", color = Forest)
                 else bond.coupon?.benchmarkLabel?.let { Text("Базовая ставка · $it", color = Muted) }
-                if (current.rate != null) InfoRow("Дата выплаты купона", dateLabel(bond.coupon?.paymentDate, true))
+                if (current.rate != null) InfoRow("Дата выплаты купона", dateLabel(data.math.currentCouponDate(bond, today), true))
                 else if (bond.coupon == null) Text("Обновите данные выпуска, чтобы загрузить условия купона.", color = Muted)
                 InfoRow("НКД по последней котировке", rubles(recent?.accrued?.toBigDecimalOrNull()))
                 InfoRow("Дата последней котировки", dateLabel(recent?.date, true))

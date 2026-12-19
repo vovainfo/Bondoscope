@@ -86,7 +86,7 @@ internal fun matchingCouponHorizon(
     return lastKnown
 }
 
-internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> CurrentCoupon) {
+internal class CouponSummary(holdings: List<Holding>, couponFor: (Holding) -> CurrentCoupon) {
     val averageRate: BigDecimal?
     val rateCount: Int
     val nominalCount: Int
@@ -112,7 +112,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
             val weight = holding.couponWeight ?: continue
             nominal += weight
             withNominal++
-            val coupon = couponFor(holding.bond)
+            val coupon = couponFor(holding)
             when (coupon.kind) {
                 CouponKind.FIXED, CouponKind.INFERRED_FIXED -> {
                     fixed += weight

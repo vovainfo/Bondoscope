@@ -75,26 +75,28 @@ internal fun ValuationDetailsDialog(
 }
 
 @Composable
-internal fun CouponDetailsDialog(data: Dashboard, close: () -> Unit, openBond: (String) -> Unit) {
-    val rows = data.overview.holdings.mapNotNull { holding ->
+internal fun CouponDetailsDialog(
+    data: Dashboard, holdings: List<Holding>?, day: LocalDate, close: () -> Unit, openBond: (String) -> Unit
+) {
+    val rows = holdings?.mapNotNull { holding ->
         val bond = holding.bond
+        val current = if (day == data.today) data.currentCoupon(bond) else data.math.historicalCoupon(holding, day.toString())
         val messages = buildList {
             if (holding.couponWeight == null) add("Нет положительного остатка номинала для расчёта ставки и долей")
-            if (bond.coupon == null) add("Нет условий купона. Обновите данные выпуска.")
+            if (bond.coupon == null && current.rate == null) add("Нет условий купона. Обновите данные выпуска.")
             else {
-                val current = data.currentCoupon(bond)
-                if (current.kind == CouponKind.OTHER) add("Другой или неизвестный тип купона")
+                if (day == data.today && current.kind == CouponKind.OTHER) add("Другой или неизвестный тип купона")
                 current.matchedThrough?.let { add("${current.kind.label} · по календарю до ${dateLabel(it, true)}") }
                 if (current.rateIsEstimated) add("Ставка по сумме купона · ${current.rateLabel()} годовых")
                 current.forecast?.let {
                     add("Прогноз · ${current.rateLabel()} годовых по данным ЦБ на ${dateLabel(it.asOf.toString(), true)}")
                 }
-                if (current.rate == null) add("Нет ставки на текущий купонный период")
+                if (current.rate == null) add("Нет ставки на выбранную дату")
             }
         }
         if (messages.isEmpty()) null else DetailRow(bond, null, messages)
     }
-    BreakdownDialog("Данные о купонах", data.today, rows, "Все позиции учтены", close, openBond)
+    BreakdownDialog("Данные о купонах", day, rows, "Все позиции учтены", close, openBond)
 }
 
 @Composable

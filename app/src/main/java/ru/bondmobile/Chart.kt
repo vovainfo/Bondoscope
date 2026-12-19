@@ -41,6 +41,7 @@ import kotlin.math.roundToInt
 internal val chartAxisInset = 10.dp
 internal val priceLineColor = Color(0xFF315EC1)
 internal val keyRateColor = Color(0xFFAD4B0B)
+internal val couponLineColor = Color(0xFF8038A8)
 private val cent = BigDecimal("0.01")
 private val tickMultipliers = listOf("1", "2", "2.5", "5", "10").map(::BigDecimal)
 private val axisUnits = listOf(12 to "трлн ₽", 9 to "млрд ₽", 6 to "млн ₽", 3 to "тыс. ₽")
@@ -90,13 +91,14 @@ internal class ChartScale(minimum: BigDecimal, maximum: BigDecimal, unit: ChartU
 
 @Composable
 internal fun AxisChart(
-    scale: ChartScale, height: Dp, priceScale: ChartScale? = null, rateScale: ChartScale? = null,
+    scale: ChartScale?, height: Dp, priceScale: ChartScale? = null, rateScale: ChartScale? = null,
+    rateColor: Color = keyRateColor,
     plot: @Composable () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val axisWidth = maxWidth * if (priceScale == null && rateScale == null) 0.44f else 0.32f
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AxisLabels(scale, height, axisWidth)
+            if (scale != null) AxisLabels(scale, height, axisWidth)
             Column(Modifier.weight(1f)) { plot() }
             when {
                 priceScale != null && rateScale != null -> {
@@ -106,13 +108,13 @@ internal fun AxisChart(
                         prices.indices.forEach { index ->
                             Column {
                                 Text(prices[index], color = priceLineColor, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                                Text(rates[index], color = keyRateColor, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                Text(rates[index], color = rateColor, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                             }
                         }
                     }
                 }
                 priceScale != null -> AxisLabels(priceScale, height, axisWidth, rightColor = priceLineColor)
-                rateScale != null -> AxisLabels(rateScale, height, axisWidth, rightColor = keyRateColor)
+                rateScale != null -> AxisLabels(rateScale, height, axisWidth, rightColor = rateColor)
             }
         }
     }
@@ -162,20 +164,32 @@ internal data class LinePoint(
     val approximate: Boolean = false,
     val partial: Boolean = false,
     val pricePercent: BigDecimal? = null,
-    val keyRate: BigDecimal? = null
-)
+    val keyRate: BigDecimal? = null,
+    val couponRate: BigDecimal? = null
+) {
+    val hasValue: Boolean get() = value != null || pricePercent != null || keyRate != null || couponRate != null
+}
 
-private fun percentScale(values: List<BigDecimal>) =
-    if (values.isEmpty()) null else ChartScale(values.min(), values.max(), ChartUnit.PERCENT)
+internal class LineScales(points: List<LinePoint>, unit: ChartUnit) {
+    private fun scale(values: List<BigDecimal>, unit: ChartUnit = ChartUnit.PERCENT) =
+        if (values.isEmpty()) null else ChartScale(values.min(), values.max(), unit)
+
+    val primary = scale(points.mapNotNull { it.value }, unit)
+    val price = scale(points.mapNotNull { it.pricePercent })
+    val rates = scale(points.mapNotNull { it.keyRate } + points.mapNotNull { it.couponRate })
+    val rateColor = when {
+        points.none { it.couponRate != null } -> keyRateColor
+        points.none { it.keyRate != null } -> couponLineColor
+        else -> Muted
+    }
+}
 
 @Composable
 internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUnit, description: String, select: (Int) -> Unit) {
-    val scale = remember(points, unit) {
-        val known = points.mapNotNull { it.value }
-        ChartScale(known.min(), known.max(), unit)
-    }
-    val priceScale = remember(points) { percentScale(points.mapNotNull { it.pricePercent }) }
-    val rateScale = remember(points) { percentScale(points.mapNotNull { it.keyRate }) }
+    val scales = remember(points, unit) { LineScales(points, unit) }
+    val scale = scales.primary
+    val priceScale = scales.price
+    val rateScale = scales.rates
     val paired = priceScale != null && rateScale != null
     val pairedLabelHeight = MaterialTheme.typography.bodySmall.lineHeight
     val start = points.first().date.toEpochDay()
@@ -183,7 +197,7 @@ internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUni
     val span = offsets.last()
     val plotHeight = if (paired) 190.dp else 150.dp
     val horizontalInset = 6.dp
-    AxisChart(scale, plotHeight, priceScale, rateScale) {
+    AxisChart(scale, plotHeight, priceScale, rateScale, scales.rateColor) {
         Canvas(Modifier.fillMaxWidth().height(plotHeight).semantics { contentDescription = description }
             .pointerInput(offsets, select) {
                 detectTapGestures { tap ->
@@ -197,13 +211,14 @@ internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUni
             val inset = chartAxisInset.toPx()
             fun x(index: Int) = if (span == 0f) size.width / 2
                 else pad + offsets[index] / span * (size.width - 2 * pad)
-            drawChartGrid(scale)
+            if (scale != null) drawChartGrid(scale)
+            else if (!paired) (priceScale ?: rateScale)?.let { drawChartGrid(it) }
             if (activeIndex in points.indices) {
                 val selectedX = x(activeIndex)
                 drawLine(Divider, Offset(selectedX, 0f), Offset(selectedX, size.height), 1.dp.toPx())
             }
             var previous: Offset? = null
-            points.forEachIndexed { index, point ->
+            if (scale != null) points.forEachIndexed { index, point ->
                 val here = point.value?.let { Offset(x(index), scale.y(it, size.height, inset)) }
                 if (here != null) {
                     previous?.let {
@@ -217,10 +232,13 @@ internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUni
             // Each pair of labels has the price above the key rate.
             val labelOffset = if (paired) pairedLabelHeight.toPx() / 2 else 0f
             val percentInset = if (paired) pairedLabelHeight.toPx() else inset
-            if (rateScale != null) drawKeyRates(points, rateScale, activeIndex, percentInset, labelOffset, ::x)
+            if (rateScale != null) {
+                drawRates(points, rateScale, activeIndex, percentInset, labelOffset, ::x, keyRateColor) { it.keyRate }
+                drawRates(points, rateScale, activeIndex, percentInset, labelOffset, ::x, couponLineColor) { it.couponRate }
+            }
             if (priceScale != null) drawPrices(points, priceScale, activeIndex, percentInset, -labelOffset, ::x)
             val active = points.getOrNull(activeIndex)
-            active?.value?.let { value ->
+            if (scale != null) active?.value?.let { value ->
                 val position = Offset(x(activeIndex), scale.y(value, size.height, inset))
                 drawCircle(if (active.approximate) Amber else Forest, 4.dp.toPx(), position)
             }
@@ -233,28 +251,34 @@ internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUni
     }
 }
 
-private fun DrawScope.drawKeyRates(
-    points: List<LinePoint>, scale: ChartScale, activeIndex: Int, inset: Float, offset: Float, x: (Int) -> Float
+private fun DrawScope.drawRates(
+    points: List<LinePoint>, scale: ChartScale, activeIndex: Int, inset: Float, offset: Float, x: (Int) -> Float,
+    color: Color, value: (LinePoint) -> BigDecimal?
 ) {
     val path = Path()
     var previousY: Float? = null
     val width = 2.dp.toPx()
     points.forEachIndexed { index, point ->
-        val rate = point.keyRate ?: return@forEachIndexed
+        val rate = value(point)
+        if (rate == null) {
+            previousY?.let { path.lineTo(x(index - 1), it) }
+            previousY = null
+            return@forEachIndexed
+        }
         val y = scale.y(rate, size.height, inset) + offset
         val before = previousY
         if (before == null) {
             path.moveTo(x(index), y)
-            drawCircle(keyRateColor, width, Offset(x(index), y))
+            drawCircle(color, width, Offset(x(index), y))
         } else if (y != before) {
             path.lineTo(x(index), before)
             path.lineTo(x(index), y)
         }
-        if (index == activeIndex) drawCircle(keyRateColor, 4.dp.toPx(), Offset(x(index), y))
+        if (index == activeIndex) drawCircle(color, 4.dp.toPx(), Offset(x(index), y))
         previousY = y
     }
     previousY?.let { path.lineTo(x(points.lastIndex), it) }
-    drawPath(path, keyRateColor, style = Stroke(width))
+    drawPath(path, color, style = Stroke(width))
 }
 
 private fun DrawScope.drawPrices(

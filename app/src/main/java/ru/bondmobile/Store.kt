@@ -58,7 +58,7 @@ interface PortfolioDao {
     @Query("DELETE FROM payments WHERE id = :id") suspend fun deletePayment(id: String)
 }
 
-@Database(entities = [Bond::class, Trade::class, Payment::class, Quote::class, NamedPortfolio::class, KeyRateDay::class], version = 8)
+@Database(entities = [Bond::class, Trade::class, Payment::class, Quote::class, NamedPortfolio::class, KeyRateDay::class], version = 9)
 abstract class BondDatabase : RoomDatabase() {
     abstract fun portfolio(): PortfolioDao
 }
@@ -132,6 +132,12 @@ internal val migrateKeyRates = object : Migration(7, 8) {
     }
 }
 
+internal val migrateCouponRates = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE payments ADD COLUMN couponRate TEXT")
+    }
+}
+
 class BondApplication : Application() {
     internal val issDiagnostics by lazy {
         IssDiagnosticLog(getSharedPreferences("iss-diagnostics", Context.MODE_PRIVATE))
@@ -140,7 +146,7 @@ class BondApplication : Application() {
     val repository by lazy {
         PortfolioRepository(Room.databaseBuilder(this, BondDatabase::class.java, "portfolio.db")
             .addMigrations(migratePortfolios, migrateDefaultStatus, migrateOffers, migrateOfferDetails, migrateDefaultDates,
-                migrateCouponTerms, migrateKeyRates)
+                migrateCouponTerms, migrateKeyRates, migrateCouponRates)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) = seedDefaultPortfolio(db)
             }).build(), Moex(issDiagnostics::record))

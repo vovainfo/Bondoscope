@@ -3,6 +3,7 @@ package ru.bondmobile
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.time.LocalDate
@@ -196,6 +197,54 @@ class CouponTest {
         assertNull(empty.fixedShare)
         assertNull(empty.floatingShare)
         assertNull(empty.averageRate)
+    }
+
+    @Test
+    fun historyUsesEachPeriodsRateQuantityAndRemainingNominal() {
+        val prior = first.copy(id = "prior", periodStart = "2026-01-28", date = "2026-02-27", couponRate = "10")
+        val other = first.copy(isin = floating.isin, id = "other", couponRate = "16")
+        val sale = buy.copy(id = "sale", date = "2026-02-28", quantity = 1, side = TradeSide.SELL)
+        val history = data.copy(trades = data.trades + sale, payments = data.payments + listOf(
+            prior, first.copy(periodStart = prior.date, couponRate = "12.5"), other))
+        val dashboard = Dashboard(history, today)
+        val points = dashboard.overview.points
+        assertEquals(listOf("11.20", "11.20", "13.38", "13.90", "13.90"),
+            points.map { it.weightedCouponRate?.toPlainString() })
+        assertEquals(dashboard.coupons.averageRate, points.last().weightedCouponRate)
+        assertTrue(points.all { it.positionsWithCouponRate == 2 && !it.couponRateIsApproximate })
+        assertTrue(Dashboard(history, today, reserve.id).overview.points.all {
+            it.weightedCouponRate?.toPlainString() == "16.00"
+        })
+    }
+
+    @Test
+    fun distinguishesCalendarGapsPartialRatesAndZeroFromCurrentTerms() {
+        val zero = first.copy(periodStart = buy.date, date = "2026-02-26", couponRate = "0")
+        val next = first.copy(id = "next", periodStart = "2026-02-27", date = "2026-02-28",
+            amountPerBond = "0.30", nominalBefore = "1000")
+        val points = Dashboard(data.copy(payments = listOf(zero, next)), today).overview.points
+        assertEquals("0.00", points[0].weightedCouponRate.toString())
+        assertEquals(1, points[0].positionsWithCouponRate)
+        assertNull(points[1].weightedCouponRate)
+        assertEquals("10.95", points[2].weightedCouponRate.toString())
+        assertTrue(points[2].couponRateIsApproximate)
+        assertNull(points[3].weightedCouponRate)
+        assertEquals(2, points.last().positionsWithCouponRate)
+        val unverified = zero.copy(defaultDueDate = zero.date)
+        assertNull(Dashboard(data.copy(payments = listOf(unverified)), today).overview.points.first().weightedCouponRate)
+    }
+
+    @Test
+    fun restoresRatesAndAcceptsBackupsBeforeHistoricalRates() {
+        val withRate = data.copy(payments = listOf(first.copy(couponRate = "12.5")))
+        val bytes = ByteArrayOutputStream().apply { Backup.write(withRate, this) }.toByteArray()
+        assertEquals(withRate, Backup.read(bytes.inputStream(), today))
+        val json = JSONObject(String(bytes))
+        json.getJSONArray("payments").getJSONObject(0).remove("couponRate")
+        for (version in 1..2) {
+            json.put("version", version)
+            assertEquals(first, Backup.read(json.toString().byteInputStream(), today).payments.single())
+        }
     }
 
     @Test

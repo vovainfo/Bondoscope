@@ -1,11 +1,33 @@
 package ru.bondmobile
 
 import java.math.BigDecimal
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChartScaleTest {
+    @Test
+    fun supportsEveryCombinationOfTheFourLinesAndSharesOneAxisForRates() {
+        for (mask in 0..15) {
+            val point = LinePoint(LocalDate.of(2026, 1, 1),
+                BigDecimal("150000").takeIf { mask and 1 != 0 },
+                pricePercent = BigDecimal("98").takeIf { mask and 2 != 0 },
+                keyRate = BigDecimal("14").takeIf { mask and 4 != 0 },
+                couponRate = BigDecimal("22").takeIf { mask and 8 != 0 })
+            val scales = LineScales(listOf(point), ChartUnit.RUBLES)
+            assertEquals(mask != 0, point.hasValue)
+            assertEquals(mask and 1 != 0, scales.primary != null)
+            assertEquals(mask and 2 != 0, scales.price != null)
+            assertEquals(mask and 12 != 0, scales.rates != null)
+            if (mask and 12 == 12) {
+                val rates = requireNotNull(scales.rates)
+                assertTrue(rates.ticks.last() <= BigDecimal("14"))
+                assertTrue(rates.maximumTick >= BigDecimal("22"))
+            }
+        }
+    }
+
     @Test
     fun labelsNegativeAndPositiveResultsAndAlignsZeroWithTheGrid() {
         val scale = ChartScale(BigDecimal("-650000"), BigDecimal("850000"))
