@@ -94,6 +94,16 @@ class CouponTest {
     }
 
     @Test
+    fun showsTheKeyRateNameInFormulasAndWithoutASpread() {
+        val terms = CouponTerms(benchmark = "RREFKEYR", spread = "1.80")
+        assertEquals("Ключевая ставка ЦБ + 1,8 п.п.", floating.copy(coupon = terms).couponFormula())
+        assertEquals("Ключевая ставка ЦБ", terms.copy(spread = null).benchmarkLabel)
+        assertEquals("Ключевая ставка ЦБ", floating.copy(coupon = terms.copy(spread = "0")).couponFormula())
+        assertEquals("RUONIA − 0,25 п.п.", floating.couponFormula())
+        assertNull(CouponTerms().benchmarkLabel)
+    }
+
+    @Test
     fun weightsRatesAndTypesByRemainingNominalEvenWithoutMarketPrices() {
         assertEquals(CouponKind.FIXED, fixed.couponKind)
         assertEquals(CouponKind.FLOATING, floating.couponKind)

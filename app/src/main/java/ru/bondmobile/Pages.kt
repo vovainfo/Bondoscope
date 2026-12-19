@@ -64,8 +64,11 @@ private fun percentLabel(value: BigDecimal?): String = value?.let {
 private fun Bond.couponTypeLabel(kind: CouponKind) =
     if (kind == CouponKind.OTHER) coupon?.typeDescription ?: kind.label else kind.label
 
-private fun Bond.couponFormula(): String? {
-    val benchmark = coupon?.benchmark ?: return null
+internal val CouponTerms.benchmarkLabel: String?
+    get() = if (benchmark.equals("RREFKEYR", ignoreCase = true)) "Ключевая ставка ЦБ" else benchmark
+
+internal fun Bond.couponFormula(): String? {
+    val benchmark = coupon?.benchmarkLabel ?: return null
     val spread = coupon.spread?.toBigDecimalOrNull() ?: return null
     if (spread.signum() == 0) return benchmark
     val sign = if (spread.signum() > 0) "+" else "−"
@@ -699,7 +702,7 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
                 }
                 val formula = bond.couponFormula()
                 if (formula != null) Text("Формула купона · $formula", color = Forest)
-                else bond.coupon?.benchmark?.let { Text("Базовая ставка · $it", color = Muted) }
+                else bond.coupon?.benchmarkLabel?.let { Text("Базовая ставка · $it", color = Muted) }
                 if (current.rate != null) InfoRow("Дата выплаты купона", dateLabel(bond.coupon?.paymentDate, true))
                 else if (bond.coupon == null) Text("Обновите данные выпуска, чтобы загрузить условия купона.", color = Muted)
                 InfoRow("НКД по последней котировке", rubles(recent?.accrued?.toBigDecimalOrNull()))
