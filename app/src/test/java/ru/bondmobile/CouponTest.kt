@@ -104,6 +104,42 @@ class CouponTest {
     }
 
     @Test
+    fun showsEstimatedRateAlongsideFormulaAndIncludesItInTheWeightedAverage() {
+        val floater = floating.copy(coupon = CouponTerms(benchmark = "RREFKEYR", spread = "4.00", paymentDate = date))
+        val payment = first.copy(isin = floater.isin, amountPerBond = "14.79", nominalBefore = "1000")
+        val portfolio = data.copy(bonds = listOf(fixed, floater), payments = data.payments + payment,
+            quotes = listOf(data.quotes.first(), data.quotes.last().copy(nominal = "1000")))
+        val dashboard = Dashboard(portfolio, today)
+        val coupon = dashboard.currentCoupon(floater)
+        assertEquals("Флоатер · ≈18,0\u00a0% годовых · Ключевая ставка ЦБ + 4 п.п.", floater.couponLabel(coupon))
+        assertEquals("17.99450000", coupon.rate.toString())
+        assertEquals(1, dashboard.coupons.estimatedRateCount)
+        assertEquals(2, dashboard.coupons.rateCount)
+        assertEquals("14.70", dashboard.coupons.averageRate.toString())
+        assertEquals(0, Dashboard(portfolio, today, DEFAULT_PORTFOLIO_ID).coupons.estimatedRateCount)
+        val published = Dashboard(portfolio.copy(bonds = listOf(fixed, floating)), today)
+        assertEquals("16", published.currentCoupon(floating).rate.toString())
+        assertEquals(0, published.coupons.estimatedRateCount)
+    }
+
+    @Test
+    fun rejectsEstimatesForIncompleteUnverifiedOrWrongPeriods() {
+        val bond = amortizing.copy(coupon = CouponTerms(benchmark = "RUONIA", paymentDate = date))
+        val payment = first.copy(nominalBefore = "1000")
+        for (invalid in listOf(payment.copy(periodStart = null), payment.copy(amountPerBond = null),
+            payment.copy(periodStart = "2026-03-02"), payment.copy(date = "2026-03-13"),
+            payment.copy(nominalBefore = "900"), payment.copy(defaultDueDate = date))) {
+            assertNull(classify(listOf(invalid), bond).rate)
+        }
+        assertNull(classify(listOf(payment, principal.copy(date = "2026-03-04")), bond).rate)
+        assertNull(classify(listOf(payment, payment.copy(id = "duplicate")), bond).rate)
+        assertNull(classify(listOf(payment), bond.copy(defaultStatus = BondDefaultStatus.DEFAULT)).rate)
+        val math = PortfolioMath(portfolio.copy(payments = listOf(payment)))
+        assertNull(math.currentCoupon(bond, date).rate)
+        assertEquals(0, classify(listOf(payment.copy(amountPerBond = "0")), bond).rate?.signum())
+    }
+
+    @Test
     fun weightsRatesAndTypesByRemainingNominalEvenWithoutMarketPrices() {
         assertEquals(CouponKind.FIXED, fixed.couponKind)
         assertEquals(CouponKind.FLOATING, floating.couponKind)
@@ -138,10 +174,10 @@ class CouponTest {
         val payment = Payment("coupon", fixed.isin, PaymentKind.COUPON, "2026-03-02", null, "15")
         val portfolio = data.copy(payments = listOf(payment, payment.copy(id = "next", date = date, amountPerBond = "20")))
         val math = PortfolioMath(portfolio)
-        assertNull(math.couponRate(fixed, today.toString()))
-        assertEquals("12.5", math.couponRate(fixed, payment.date).toString())
-        assertNull(math.couponRate(fixed, date))
-        assertNull(math.couponRate(fixed.copy(coupon = CouponTerms(rate = "5")), today.toString()))
+        assertNull(math.currentCoupon(fixed, today.toString()).rate)
+        assertEquals("12.5", math.currentCoupon(fixed, payment.date).rate.toString())
+        assertNull(math.currentCoupon(fixed, date).rate)
+        assertNull(math.currentCoupon(fixed.copy(coupon = CouponTerms(rate = "5")), today.toString()).rate)
         val variable = fixed.copy(coupon = CouponTerms(details = "Переменный купон"))
         assertEquals(CouponKind.OTHER, variable.couponKind)
         val summary = Dashboard(data.copy(bonds = listOf(variable, floating)), today).coupons

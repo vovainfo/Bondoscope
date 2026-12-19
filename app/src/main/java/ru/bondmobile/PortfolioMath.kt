@@ -230,23 +230,27 @@ class PortfolioMath(private val portfolio: Portfolio) {
 
     internal fun currentCoupon(bond: Bond, today: String): CurrentCoupon {
         val kind = bond.couponKind
-        val rate = couponRate(bond, today)
+        val date = currentCouponDate(bond, today) ?: return CurrentCoupon(kind, null)
+        val rate = bond.coupon?.rate?.toBigDecimalOrNull()
+        if (rate == null) {
+            val estimate = estimateCouponRate(bond, today, date, remainingNominal(bond, today), payments[bond.isin].orEmpty())
+            return CurrentCoupon(kind, estimate, rateIsEstimated = estimate != null)
+        }
         val published = CurrentCoupon(kind, rate)
-        if (kind != CouponKind.OTHER || rate == null) return published
+        if (kind != CouponKind.OTHER) return published
         val nominal = remainingNominal(bond, today) ?: return published
         val through = matchingCouponHorizon(bond, today, rate, nominal, payments[bond.isin].orEmpty()) ?: return published
         return CurrentCoupon(CouponKind.INFERRED_FIXED, rate, through)
     }
 
-    internal fun couponRate(bond: Bond, today: String): BigDecimal? {
-        val terms = bond.coupon ?: return null
-        val date = terms.paymentDate ?: return null
-        if (date <= today || bond.maturity?.let { it <= today } == true) return null
+    private fun currentCouponDate(bond: Bond, today: String): String? {
+        val date = bond.coupon?.paymentDate ?: return null
+        if (date <= today || bond.maturity?.let { date > it } == true) return null
         // The exchange can switch to the next period ahead of the actual payment date.
         if (payments[bond.isin].orEmpty().any {
                 it.kind == PaymentKind.COUPON && it.date > today && it.date < date
             }) return null
-        return terms.rate?.toBigDecimalOrNull()
+        return date
     }
 
     fun tradeValue(trade: Trade): BigDecimal? {

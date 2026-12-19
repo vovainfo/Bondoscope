@@ -57,9 +57,12 @@ import java.time.YearMonth
 
 private fun Quote?.pricePercentLabel(): String = this?.cleanPercent?.let { "${decimalLabel(it)} %" } ?: "—"
 
-private fun percentLabel(value: BigDecimal?): String = value?.let {
-    it.setScale(2, RoundingMode.HALF_UP).toPlainString().replace('.', ',') + "\u00a0%"
+private fun percentLabel(value: BigDecimal?, estimated: Boolean = false, decimals: Int = 2): String = value?.let {
+    val prefix = if (estimated) "≈" else ""
+    prefix + it.setScale(decimals, RoundingMode.HALF_UP).toPlainString().replace('.', ',') + "\u00a0%"
 } ?: "—"
+
+internal fun CurrentCoupon.rateLabel() = percentLabel(rate, rateIsEstimated, if (rateIsEstimated) 1 else 2)
 
 private fun Bond.couponTypeLabel(kind: CouponKind) =
     if (kind == CouponKind.OTHER) coupon?.typeDescription ?: kind.label else kind.label
@@ -75,17 +78,19 @@ internal fun Bond.couponFormula(): String? {
     return "$benchmark $sign ${decimalLabel(spread.abs().toPlainString())} п.п."
 }
 
-private fun Bond.couponLabel(current: CurrentCoupon): String {
-    val value = current.rate?.let { "${percentLabel(it)} годовых" } ?: couponFormula() ?: "ставка неизвестна"
-    return "${couponTypeLabel(current.kind)} · $value"
-}
+internal fun Bond.couponLabel(current: CurrentCoupon): String = buildList {
+    add(couponTypeLabel(current.kind))
+    if (current.rate != null) add("${current.rateLabel()} годовых")
+    if (current.rateIsEstimated || current.rate == null) couponFormula()?.let { add(it) }
+    if (size == 1) add("ставка неизвестна")
+}.joinToString(" · ")
 
 @Composable
-private fun SummaryPercent(label: String, value: BigDecimal?) {
+private fun SummaryPercent(label: String, value: BigDecimal?, estimated: Boolean = false) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(label, Modifier.weight(1f), color = Mint, style = MaterialTheme.typography.bodySmall)
-        Text(percentLabel(value), color = Color.White, style = MaterialTheme.typography.titleMedium)
+        Text(percentLabel(value, estimated), color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -98,7 +103,7 @@ private fun CouponSummaryRows(summary: CouponSummary, holdings: List<Holding>, d
     }
     val count = holdings.size
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        SummaryPercent("Средневзвешенная ставка купона", summary.averageRate)
+        SummaryPercent("Средневзвешенная ставка купона", summary.averageRate, summary.estimatedRateCount > 0)
         if (summary.fixedShare != null) {
             val shares = buildList {
                 if (summary.fixedShare.signum() > 0 || summary.floatingShare?.signum() == 1) {
@@ -109,8 +114,9 @@ private fun CouponSummaryRows(summary: CouponSummary, holdings: List<Holding>, d
             }
             Text(shares.joinToString("  ·  "), color = Mint, style = MaterialTheme.typography.bodySmall)
         }
-        if (summary.rateCount < count || summary.otherShare != null || summary.inferredCount > 0) {
+        if (summary.rateCount < count || summary.otherShare != null || summary.inferredCount > 0 || summary.estimatedRateCount > 0) {
             val coverage = buildList {
+                if (summary.estimatedRateCount > 0) add("Расчётных ставок · ${summary.estimatedRateCount}")
                 if (summary.inferredCount > 0) add("Расчётных фиксов · ${summary.inferredCount}")
                 if (summary.rateCount == 0) add("Нет данных для расчёта ставки")
                 else if (summary.rateCount < count) add("Ставка по ${summary.rateCount} из $count позиций")
@@ -695,7 +701,11 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
                 } else {
                     InfoRow("Тип купона", typeLabel)
                 }
-                InfoRow("Ставка купона, годовых", percentLabel(current.rate))
+                InfoRow("Ставка купона, годовых", current.rateLabel())
+                if (current.rateIsEstimated) {
+                    Text("Ставка рассчитана по сумме выплаты за текущий купонный период.",
+                        color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
                 current.matchedThrough?.let {
                     Text("Тип определён по календарю. Суммы купонов по ${dateLabel(it, true)} включительно " +
                         "совпадают с расчётом по текущей ставке.", color = Muted, style = MaterialTheme.typography.bodySmall)

@@ -9,7 +9,10 @@ internal enum class CouponKind(val label: String) {
     FIXED("Фикс"), INFERRED_FIXED("Фикс (расчётный)"), FLOATING("Флоатер"), OTHER("Тип купона неизвестен")
 }
 
-internal data class CurrentCoupon(val kind: CouponKind, val rate: BigDecimal?, val matchedThrough: String? = null)
+internal data class CurrentCoupon(
+    val kind: CouponKind, val rate: BigDecimal?, val matchedThrough: String? = null,
+    val rateIsEstimated: Boolean = false
+)
 
 internal val CouponTerms.typeDescription: String?
     get() = details ?: bondType?.takeUnless { it.equals("Амортизируемая облигация", ignoreCase = true) }
@@ -25,6 +28,22 @@ internal val Bond.couponKind: CouponKind
     }
 
 private const val MIN_MATCHING_COUPONS = 3
+private val annualPercentDays = BigDecimal(36500)
+
+internal fun estimateCouponRate(
+    bond: Bond, today: String, date: String, nominal: BigDecimal?, schedule: List<Payment>
+): BigDecimal? {
+    val payment = schedule.singleOrNull { it.kind == PaymentKind.COUPON && it.date == date } ?: return null
+    val start = payment.periodStart ?: return null
+    if (start > today || date <= today || payment.requiresVerification(bond)) return null
+    if (schedule.any { it.kind != PaymentKind.COUPON && it.date > start && it.date < date }) return null
+    val periodNominal = payment.nominalBefore?.toBigDecimalOrNull()
+    val balance = nominal ?: periodNominal ?: return null
+    if (balance.signum() <= 0 || periodNominal != null && balance.compareTo(periodNominal) != 0) return null
+    val amount = payment.amountPerBond?.toBigDecimalOrNull() ?: return null
+    val days = ChronoUnit.DAYS.between(LocalDate.parse(start), LocalDate.parse(date))
+    return (amount * annualPercentDays).divide(balance * days.toBigDecimal(), 8, RoundingMode.HALF_UP)
+}
 
 internal fun matchingCouponHorizon(
     bond: Bond, today: String, rate: BigDecimal, nominal: BigDecimal, schedule: List<Payment>
@@ -53,7 +72,7 @@ internal fun matchingCouponHorizon(
         if (payments.any { it.requiresVerification(bond) }) return null
         val amount = coupon.amountPerBond?.toBigDecimalOrNull() ?: return null
         val days = ChronoUnit.DAYS.between(LocalDate.parse(start), LocalDate.parse(date))
-        val expected = (balance * rate * days.toBigDecimal()).divide(BigDecimal(36500), 2, RoundingMode.HALF_UP)
+        val expected = (balance * rate * days.toBigDecimal()).divide(annualPercentDays, 2, RoundingMode.HALF_UP)
         if (amount.signum() <= 0 || amount.compareTo(expected) != 0) return null
 
         // The coupon is earned on the balance before same-day amortization.
@@ -78,6 +97,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
     val floatingShare: BigDecimal?
     val otherShare: BigDecimal?
     val inferredCount: Int
+    val estimatedRateCount: Int
 
     init {
         var nominal = BigDecimal.ZERO
@@ -88,6 +108,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
         var withNominal = 0
         var withRate = 0
         var inferred = 0
+        var estimated = 0
         for (holding in holdings) {
             val weight = holding.couponWeight ?: continue
             nominal += weight
@@ -102,6 +123,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
                 CouponKind.OTHER -> Unit
             }
             val rate = coupon.rate ?: continue
+            if (coupon.rateIsEstimated) estimated++
             weightedRates += weight * rate
             ratedNominal += weight
             withRate++
@@ -115,6 +137,7 @@ internal class CouponSummary(holdings: List<Holding>, couponFor: (Bond) -> Curre
         nominalCount = withNominal
         rateCount = withRate
         inferredCount = inferred
+        estimatedRateCount = estimated
     }
 }
 
