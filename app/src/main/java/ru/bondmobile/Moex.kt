@@ -70,12 +70,22 @@ class Moex(private val recordFailure: (String) -> Unit = {}) {
             currency = description["FACEUNIT"] ?: primary?.str("currencyid") ?: original.currency,
             nominal = nominal ?: original.nominal,
             nominalDate = if (nominal != null) today.toString() else original.nominalDate,
+            coupon = decodeCoupon(description),
             updatedAt = System.currentTimeMillis(),
             defaultStatus = status.defaultStatus,
             paymentsUnverifiedThrough = status.paymentsUnverifiedThrough
         )
         BondDescription(bond, description["EMITTER_ID"]?.toLongOrNull()?.takeIf { resolvedIsin == original.isin })
     }
+
+    internal fun decodeCoupon(description: Map<String, String?>): CouponTerms? = CouponTerms(
+        bondType = description["BOND_TYPE"],
+        details = description["COUPON_DETAILS"],
+        benchmark = description["COUPON_BENCHMARK"],
+        spread = description["COUPON_BENCHMARK_SPREAD"]?.couponSpreadOrNull(),
+        rate = description["COUPONPERCENT"]?.decimalOrNull()?.toPlainString(),
+        paymentDate = description["COUPONDATE"].asDate()
+    ).takeUnless { it == CouponTerms() }
 
     internal suspend fun defaultRegistry(today: LocalDate): DefaultRegistry = logIssFailures("defaults") {
         DefaultRegistry.load(today) { page ->

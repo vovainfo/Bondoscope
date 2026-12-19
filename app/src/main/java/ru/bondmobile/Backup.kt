@@ -23,6 +23,10 @@ object Backup {
                     "calendarUpdatedAt" to it.calendarUpdatedAt, "historyStart" to it.historyStart,
                     "defaultStatus" to it.defaultStatus?.name, "paymentsUnverifiedThrough" to it.paymentsUnverifiedThrough,
                     "firstDefaultDate" to it.firstDefaultDate,
+                    "coupon" to it.coupon?.let { coupon ->
+                        obj("bondType" to coupon.bondType, "details" to coupon.details, "benchmark" to coupon.benchmark,
+                            "spread" to coupon.spread, "rate" to coupon.rate, "paymentDate" to coupon.paymentDate)
+                    },
                     "offerDate" to it.offerDate, "offerDetails" to it.offerDetails?.let { offer ->
                         obj("type" to offer.type, "startDate" to offer.startDate, "endDate" to offer.endDate,
                             "pricePercent" to offer.pricePercent, "amount" to offer.amount, "nominal" to offer.nominal,
@@ -70,6 +74,11 @@ object Backup {
         require(accountIds.size == accounts.size && DEFAULT_PORTFOLIO_ID in accountIds) { "В копии повреждён список портфелей" }
         val maxTradeDate = today.toString()
         val bonds = root.list("bonds", 5_000) {
+            val coupon = if (isNull("coupon")) null else getJSONObject("coupon").run {
+                CouponTerms(optional("bondType", 500), optional("details", 500), optional("benchmark", 200),
+                    optional("spread", 30)?.let { requireNotNull(it.couponSpreadOrNull()) },
+                    number("rate"), day("paymentDate")).takeUnless { it == CouponTerms() }
+            }
             val offerDate = day("offerDate")
             val offerDetails = if (offerDate == null || isNull("offerDetails")) null else getJSONObject("offerDetails").run {
                 OfferDetails(optional("type", 189), day("startDate"), day("endDate"),
@@ -81,7 +90,7 @@ object Backup {
                 optLong("updatedAt").coerceIn(0, System.currentTimeMillis()),
                 optLong("calendarUpdatedAt").coerceIn(0, System.currentTimeMillis()), day("historyStart"),
                 optional("defaultStatus", 24)?.let(BondDefaultStatus::valueOf), day("paymentsUnverifiedThrough"),
-                offerDate, offerDetails, day("firstDefaultDate")?.also { require(it <= maxTradeDate) })
+                offerDate, offerDetails, day("firstDefaultDate")?.also { require(it <= maxTradeDate) }, coupon)
         }
         val trades = root.list("trades", 50_000) {
             val date = day("date") ?: error("В сделке пропущена дата")

@@ -57,9 +57,69 @@ import java.time.YearMonth
 
 private fun Quote?.pricePercentLabel(): String = this?.cleanPercent?.let { "${decimalLabel(it)} %" } ?: "—"
 
-private fun PortfolioPoint.weightedPriceLabel(): String = weightedPricePercent?.let {
+private fun percentLabel(value: BigDecimal?): String = value?.let {
     it.setScale(2, RoundingMode.HALF_UP).toPlainString().replace('.', ',') + "\u00a0%"
 } ?: "—"
+
+private fun Bond.couponTypeLabel() = when (couponKind) {
+    CouponKind.FIXED -> "Фикс"
+    CouponKind.FLOATING -> "Флоатер"
+    CouponKind.OTHER -> coupon?.details ?: coupon?.bondType ?: "Тип купона неизвестен"
+}
+
+private fun Bond.couponFormula(): String? {
+    val benchmark = coupon?.benchmark ?: return null
+    val spread = coupon.spread?.toBigDecimalOrNull() ?: return null
+    if (spread.signum() == 0) return benchmark
+    val sign = if (spread.signum() > 0) "+" else "−"
+    return "$benchmark $sign ${decimalLabel(spread.abs().toPlainString())} п.п."
+}
+
+private fun Bond.couponLabel(rate: BigDecimal?): String {
+    val value = if (rate != null) "${percentLabel(rate)} годовых" else couponFormula() ?: "ставка неизвестна"
+    return "${couponTypeLabel()} · $value"
+}
+
+@Composable
+private fun SummaryPercent(label: String, value: BigDecimal?) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(label, Modifier.weight(1f), color = Mint, style = MaterialTheme.typography.bodySmall)
+        Text(percentLabel(value), color = Color.White, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun CouponSummaryRows(summary: CouponSummary, holdings: List<Holding>, details: () -> Unit) {
+    if (holdings.isEmpty()) return
+    if (holdings.all { it.bond.coupon == null }) {
+        DetailLink("Условия купонов не загружены · Подробнее", Mint, details)
+        return
+    }
+    val count = holdings.size
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        SummaryPercent("Средневзвешенная ставка купона", summary.averageRate)
+        if (summary.fixedShare != null) {
+            val shares = buildList {
+                if (summary.fixedShare.signum() > 0 || summary.floatingShare?.signum() == 1) {
+                    add("Фиксы ${percentLabel(summary.fixedShare)}")
+                    add("Флоатеры ${percentLabel(summary.floatingShare)}")
+                }
+                summary.otherShare?.let { add("Прочие и неизвестные ${percentLabel(it)}") }
+            }
+            Text(shares.joinToString("  ·  "), color = Mint, style = MaterialTheme.typography.bodySmall)
+        }
+        if (summary.rateCount < count || summary.otherShare != null) {
+            val coverage = buildList {
+                if (summary.rateCount == 0) add("Нет данных для расчёта ставки")
+                else if (summary.rateCount < count) add("Ставка по ${summary.rateCount} из $count позиций")
+                if (summary.nominalCount == 0) add("Нет данных о номинале")
+                else if (summary.nominalCount < count) add("Доли по ${summary.nominalCount} из $count позиций")
+            }
+            DetailLink(coverage.joinToString(" · ").ifEmpty { "Подробнее о типах купонов" }, Mint, details)
+        }
+    }
+}
 
 internal fun signedLabel(number: BigDecimal, format: (BigDecimal) -> String): String {
     val prefix = when (number.signum()) {
@@ -102,7 +162,7 @@ private fun PremiumChangeLabel(change: PortfolioPriceChange, onClick: () -> Unit
     }
 }
 
-private enum class BreakdownKind { MARKET, CLEAN, RESULT }
+private enum class BreakdownKind { MARKET, CLEAN, RESULT, COUPON }
 
 @Composable
 internal fun PageList(content: LazyListScope.() -> Unit) {
@@ -177,12 +237,8 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
                     }
                 }
                 if (now != null) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Средневзвешенная цена", Modifier.weight(1f), color = Mint,
-                            style = MaterialTheme.typography.bodySmall)
-                        Text(now.weightedPriceLabel(), color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    }
+                    SummaryPercent("Средневзвешенная цена", now.weightedPricePercent)
+                    CouponSummaryRows(data.coupons, holdings) { openDetails(data.today, BreakdownKind.COUPON) }
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("Отклонение от номинала без НКД", color = Mint, style = MaterialTheme.typography.bodySmall)
                         Text(rubles(total.premium.amount), color = Color.White, style = MaterialTheme.typography.titleMedium)
@@ -272,6 +328,8 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
                     }
                     Text("Номинал · ${nominal?.let { "${rubles(it)} / шт." } ?: "—"}",
                         color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(h.bond.couponLabel(data.couponRate(h.bond)), color = Forest,
+                        style = MaterialTheme.typography.bodyMedium)
                     sortDate?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
                     h.quoteDate?.let {
                         val label = if (h.priceIsEstimated) "Расчётная цена · котировка от" else "Котировка от"
@@ -336,7 +394,9 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
             dismiss()
             openBond(isin)
         }
-        if (breakdown == BreakdownKind.RESULT) {
+        if (breakdown == BreakdownKind.COUPON) {
+            CouponDetailsDialog(data, dismiss, showBond)
+        } else if (breakdown == BreakdownKind.RESULT) {
             val exclusions by produceState<List<ResultExclusion>?>(null, data, day) {
                 value = null
                 value = withContext(Dispatchers.Default) {
@@ -393,7 +453,7 @@ private fun HistoryChart(
                     style = MaterialTheme.typography.titleMedium,
                     color = if (showResult) Ink else if (selectedPoint.cleanValueIsPartial) Amber else Forest)
                 if (!showResult) {
-                    Text("Средневзвешенная цена · ${selectedPoint.weightedPriceLabel()}",
+                    Text("Средневзвешенная цена · ${percentLabel(selectedPoint.weightedPricePercent)}",
                         style = MaterialTheme.typography.bodyMedium, color = priceLineColor)
                 }
             }
@@ -627,6 +687,18 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
                 holding?.estimatedAccrued?.let { InfoRow("НКД по календарю", rubles(it)) }
                 InfoRow("Цена последней котировки", recent.pricePercentLabel())
                 InfoRow("Непогашенный номинал", rubles(nominal))
+                val rate = data.couponRate(bond)
+                if (bond.couponKind == CouponKind.OTHER) {
+                    Text(bond.couponTypeLabel(), color = Muted)
+                } else {
+                    InfoRow("Тип купона", bond.couponTypeLabel())
+                }
+                InfoRow("Ставка купона, годовых", percentLabel(rate))
+                val formula = bond.couponFormula()
+                if (formula != null) Text("Формула купона · $formula", color = Forest)
+                else bond.coupon?.benchmark?.let { Text("Базовая ставка · $it", color = Muted) }
+                if (rate != null) InfoRow("Дата выплаты купона", dateLabel(bond.coupon?.paymentDate, true))
+                else if (bond.coupon == null) Text("Обновите данные выпуска, чтобы загрузить условия купона.", color = Muted)
                 InfoRow("НКД по последней котировке", rubles(recent?.accrued?.toBigDecimalOrNull()))
                 InfoRow("Дата последней котировки", dateLabel(recent?.date, true))
                 InfoRow("Плановое погашение", dateLabel(data.math.maturityDate(bond), true))

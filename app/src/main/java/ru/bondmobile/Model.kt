@@ -20,6 +20,15 @@ enum class BondDefaultStatus(val label: String) {
 }
 enum class PaymentStatus { PLANNED, BY_CALENDAR, UNVERIFIED }
 
+data class CouponTerms(
+    val bondType: String? = null,
+    val details: String? = null,
+    val benchmark: String? = null,
+    val spread: String? = null,
+    val rate: String? = null,
+    val paymentDate: String? = null
+)
+
 data class OfferDetails(
     val type: String? = null,
     val startDate: String? = null,
@@ -48,7 +57,8 @@ data class Bond(
     val paymentsUnverifiedThrough: String? = null,
     val offerDate: String? = null,
     @Embedded(prefix = "offer_") val offerDetails: OfferDetails? = null,
-    val firstDefaultDate: String? = null
+    val firstDefaultDate: String? = null,
+    @Embedded(prefix = "coupon_") val coupon: CouponTerms? = null
 ) {
     val hasDefaultHistory: Boolean get() = defaultStatus != null || paymentsUnverifiedThrough != null
 
@@ -159,6 +169,11 @@ private val inputDecimal = Regex("[0-9]{1,14}(\\.[0-9]{1,10})?")
 fun String.decimalOrNull(): BigDecimal? = trim().replace(" ", "").replace("\u00a0", "").replace("\u202f", "")
     .replace(',', '.').takeIf(inputDecimal::matches)
     ?.toBigDecimalOrNull()
+
+internal fun String.couponSpreadOrNull(): String? {
+    val value = removePrefix("-").decimalOrNull() ?: return null
+    return (if (startsWith("-")) -value else value).toPlainString()
+}
 
 fun String.isRubles(): Boolean = uppercase() in setOf("RUB", "SUR", "RUR")
 

@@ -32,6 +32,8 @@ data class Dashboard(
     val portfolio = allPortfolio.scoped(selectedAccount?.id)
     val math = PortfolioMath(portfolio)
     val overview = math.overview(today)
+    internal val coupons = CouponSummary(overview.holdings, ::couponRate)
+    internal fun couponRate(bond: Bond) = math.couponRate(bond, today.toString())
     val payments = math.paymentCandidates()
     internal val receipts = math.receivedBy(today)
     val bondsByIsin = portfolio.bonds.associateBy { it.isin }

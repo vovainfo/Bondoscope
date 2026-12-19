@@ -228,6 +228,17 @@ class PortfolioMath(private val portfolio: Portfolio) {
         }
     }
 
+    internal fun couponRate(bond: Bond, today: String): BigDecimal? {
+        val terms = bond.coupon ?: return null
+        val date = terms.paymentDate ?: return null
+        if (date <= today || bond.maturity?.let { it <= today } == true) return null
+        // The exchange can switch to the next period ahead of the actual payment date.
+        if (payments[bond.isin].orEmpty().any {
+                it.kind == PaymentKind.COUPON && it.date > today && it.date < date
+            }) return null
+        return terms.rate?.toBigDecimalOrNull()
+    }
+
     fun tradeValue(trade: Trade): BigDecimal? {
         val pricingDate = trade.settlement ?: trade.date
         val exactQuote = quoteAt(trade.isin, pricingDate)?.takeIf { it.date == pricingDate }
