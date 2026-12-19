@@ -195,8 +195,6 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
     val today = data.today.toString()
     val holdings = remember(data, sort, ascending) { data.math.sortedHoldings(total.holdings, sort, ascending, today) }
     val estimatedPriceCount = holdings.count { it.priceIsEstimated }
-    val estimatedAccruedCount = holdings.count { it.estimatedAccrued != null }
-    val defaultCount = holdings.count { it.bond.defaultStatus != null }
     var detailsDate by rememberSaveable(data.selectedAccount?.id) { mutableStateOf<String?>(null) }
     var breakdown by rememberSaveable(data.selectedAccount?.id) { mutableStateOf(BreakdownKind.MARKET) }
     var showPremiumChanges by rememberSaveable(data.selectedAccount?.id) { mutableStateOf(false) }
@@ -266,12 +264,7 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
                 if (estimatedPriceCount > 0) {
                     Text("Позиции с расчётной ценой · $estimatedPriceCount", color = Mint)
                 }
-                if (estimatedAccruedCount > 0) {
-                    Text("Позиции с расчётным НКД · $estimatedAccruedCount", color = Mint)
-                }
-                if (defaultCount > 0) {
-                    Text("Выпуски с признаками дефолта · $defaultCount", color = Mint)
-                }
+                HoldingNoticeLinks(holdings, openBond)
                 if (now?.valueIsPartial == true || now?.usesEstimatedValuation == true) {
                     TextButton(onClick = { openDetails(data.today, BreakdownKind.MARKET) }) {
                         Text("Подробности оценки", color = Color.White)

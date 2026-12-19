@@ -25,7 +25,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -49,6 +51,48 @@ internal fun ValuationIssue.description(): String = when (this) {
     }
 }
 
+private fun Holding.estimatedAccruedLabel() = estimatedAccrued?.let { "Расчётный НКД · ${rubles(it)} / шт." }
+
+@Composable
+internal fun HoldingNoticeLinks(holdings: List<Holding>, openBond: (String) -> Unit) {
+    val accrued = remember(holdings) {
+        holdings.mapNotNull { holding ->
+            val label = holding.estimatedAccruedLabel() ?: return@mapNotNull null
+            DetailRow(holding.bond, holding.quoteDate,
+                listOf(label, "НКД за ${holding.quantity} шт. · ${rubles(holding.accruedValue)}"))
+        }
+    }
+    val defaults = remember(holdings) {
+        holdings.mapNotNull { holding ->
+            val bond = holding.bond
+            val status = bond.defaultStatus ?: return@mapNotNull null
+            DetailRow(bond, null, buildList {
+                add(status.label)
+                bond.firstDefaultDate?.let { add("Первое нарушение у эмитента · ${dateLabel(it)}") }
+            })
+        }
+    }
+    HoldingNoticeLink("Позиции с расчётным НКД", accrued, openBond)
+    HoldingNoticeLink("Выпуски с признаками дефолта", defaults, openBond)
+}
+
+@Composable
+private fun HoldingNoticeLink(title: String, rows: List<DetailRow>, openBond: (String) -> Unit) {
+    if (rows.isEmpty()) return
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = true }.heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("$title · ${rows.size}", Modifier.weight(1f), color = Mint, textDecoration = TextDecoration.Underline)
+        Glyph(Symbol.NEXT, color = Mint)
+    }
+    if (expanded) {
+        BreakdownDialog(title, null, rows, "Нет подходящих позиций", { expanded = false }) { isin ->
+            expanded = false
+            openBond(isin)
+        }
+    }
+}
+
 @Composable
 internal fun ValuationDetailsDialog(
     holdings: List<Holding>?, day: LocalDate?, close: () -> Unit, openBond: (String) -> Unit, withoutAccrued: Boolean
@@ -59,7 +103,7 @@ internal fun ValuationDetailsDialog(
             if (holding.priceIsEstimated) add("Расчётная цена · к остатку номинала")
             if (!withoutAccrued) {
                 holding.accruedIssue?.let { add(it.description()) }
-                holding.estimatedAccrued?.let { add("Расчётный НКД · ${rubles(it)} / шт.") }
+                holding.estimatedAccruedLabel()?.let { add(it) }
                 if (holding.accruedIssue != null) {
                     holding.cleanValue?.let { add("Учтена чистая стоимость · ${rubles(it)}") }
                 }
