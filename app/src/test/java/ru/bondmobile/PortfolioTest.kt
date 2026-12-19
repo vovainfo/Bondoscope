@@ -108,6 +108,7 @@ class PortfolioTest {
         val updated = math.overview(day("2025-05-07"))
         assertTrue(updated.holdings.isEmpty())
         assertMoney("0", updated.points.last().value)
+        assertNull(updated.points.last().weightedPricePercent)
         assertFalse(updated.points.last().valueIsPartial)
         assertMoney("2000", updated.receivedPrincipal)
         assertMoney("0", updated.points.last().result)
@@ -384,6 +385,45 @@ class PortfolioTest {
         assertMoney("240", all.monthlyReceipts(today).values.single().coupons)
         assertEquals(1, all.paymentCandidates().size)
         assertTrue(data.scoped("empty").trades.isEmpty())
+    }
+
+    @Test
+    fun weightsCleanPricesByEachDaysRemainingNominalAcrossPortfolios() {
+        val reserve = NamedPortfolio("reserve", "Резерв")
+        val other = bond.copy(isin = "RU000A10GDW3")
+        val buy = Trade("buy", isin, TradeSide.BUY, 2, "2025-05-05", null, PriceUnit.RUB_WITH_ACCRUED,
+            "1000", null, null, "0")
+        val second = buy.copy(id = "second", isin = other.isin, quantity = 1, portfolioId = reserve.id)
+        val sell = buy.copy(id = "sell", side = TradeSide.SELL, quantity = 1, date = "2025-05-07")
+        val amortization = Payment("amort", isin, PaymentKind.AMORTIZATION, "2025-05-06", null, "500")
+        val data = Portfolio(listOf(bond, other), listOf(buy, second, sell), listOf(amortization),
+            listOf(Quote(isin, buy.date, "90", "1000", "20"), Quote(other.isin, buy.date, "105", "1000", null)),
+            listOf(defaultPortfolio, reserve))
+        val today = day(sell.date)
+        val points = PortfolioMath(data).overview(today).points
+        assertMoney("95", points.first().weightedPricePercent)
+        assertMoney("97.5", points[1].weightedPricePercent)
+        assertTrue(points[1].usesEstimatedCleanPrice)
+        assertMoney("100", points.last().weightedPricePercent)
+        assertMoney("105", PortfolioMath(data.scoped(reserve.id)).overview(today).points.last().weightedPricePercent)
+    }
+
+    @Test
+    fun weightsOnlyValuedPositionsAndDistinguishesZeroPriceFromMissingPrice() {
+        val other = bond.copy(isin = "RU000A10GDW3")
+        val buy = Trade("buy", isin, TradeSide.BUY, 1, "2025-05-05", null, PriceUnit.RUB_WITH_ACCRUED,
+            "1000", null, null, "0")
+        val data = Portfolio(listOf(bond, other), listOf(buy, buy.copy(id = "other", isin = other.isin)),
+            quotes = listOf(Quote(isin, buy.date, null, "1000", "10"),
+                Quote(other.isin, "2025-05-06", "98", "500", "0"),
+                Quote(other.isin, "2025-05-07", "0", "500", "0"),
+                Quote(other.isin, "2025-05-08", "98", "0", "0")))
+        val points = PortfolioMath(data).overview(day("2025-05-08")).points
+        assertNull(points.first().weightedPricePercent)
+        assertTrue(points[1].cleanValueIsPartial)
+        assertMoney("98", points[1].weightedPricePercent)
+        assertMoney("0", points[2].weightedPricePercent)
+        assertNull(points.last().weightedPricePercent)
     }
 
     @Test

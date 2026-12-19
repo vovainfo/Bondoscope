@@ -18,8 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.contentDescription
@@ -35,6 +39,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal val chartAxisInset = 10.dp
+internal val priceLineColor = Color(0xFF315EC1)
 private val cent = BigDecimal("0.01")
 private val tickMultipliers = listOf("1", "2", "2.5", "5", "10").map(::BigDecimal)
 private val axisUnits = listOf(12 to "трлн ₽", 9 to "млрд ₽", 6 to "млн ₽", 3 to "тыс. ₽")
@@ -80,28 +85,34 @@ internal class ChartScale(minimum: BigDecimal, maximum: BigDecimal, unit: ChartU
 }
 
 @Composable
-internal fun AxisChart(scale: ChartScale, height: Dp, plot: @Composable () -> Unit) {
+internal fun AxisChart(scale: ChartScale, height: Dp, priceScale: ChartScale? = null, plot: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val axisWidth = maxWidth * 0.44f
+        val axisWidth = maxWidth * if (priceScale == null) 0.44f else 0.32f
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Layout(content = {
-                scale.labels.forEach { label ->
-                    Text(label, color = Muted, style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }, modifier = Modifier.widthIn(max = axisWidth).height(height)) { measurables, constraints ->
-                val labels = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
-                val width = labels.maxOf { it.width }
-                val chartHeight = constraints.maxHeight
-                val inset = chartAxisInset.toPx()
-                layout(width, chartHeight) {
-                    labels.forEachIndexed { index, label ->
-                        val center = scale.y(scale.ticks[index], chartHeight.toFloat(), inset).roundToInt()
-                        label.placeRelative(width - label.width, center - label.height / 2)
-                    }
-                }
-            }
+            AxisLabels(scale, height, axisWidth)
             Column(Modifier.weight(1f)) { plot() }
+            if (priceScale != null) AxisLabels(priceScale, height, axisWidth, right = true)
+        }
+    }
+}
+
+@Composable
+private fun AxisLabels(scale: ChartScale, height: Dp, axisWidth: Dp, right: Boolean = false) {
+    Layout(content = {
+        scale.labels.forEach { label ->
+            Text(label, color = if (right) priceLineColor else Muted, style = MaterialTheme.typography.bodySmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }, modifier = Modifier.widthIn(max = axisWidth).height(height)) { measurables, constraints ->
+        val labels = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        val width = labels.maxOf { it.width }
+        val chartHeight = constraints.maxHeight
+        val inset = chartAxisInset.toPx()
+        layout(width, chartHeight) {
+            labels.forEachIndexed { index, label ->
+                val center = scale.y(scale.ticks[index], chartHeight.toFloat(), inset).roundToInt()
+                label.placeRelative(if (right) 0 else width - label.width, center - label.height / 2)
+            }
         }
     }
 }
@@ -127,7 +138,8 @@ internal data class LinePoint(
     val date: LocalDate,
     val value: BigDecimal?,
     val approximate: Boolean = false,
-    val partial: Boolean = false
+    val partial: Boolean = false,
+    val pricePercent: BigDecimal? = null
 )
 
 @Composable
@@ -136,12 +148,16 @@ internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUni
         val known = points.mapNotNull { it.value }
         ChartScale(known.min(), known.max(), unit)
     }
+    val priceScale = remember(points) {
+        val prices = points.mapNotNull { it.pricePercent }
+        if (prices.isEmpty()) null else ChartScale(prices.min(), prices.max(), ChartUnit.PERCENT)
+    }
     val start = points.first().date.toEpochDay()
     val offsets = remember(points, start) { points.map { (it.date.toEpochDay() - start).toFloat() } }
     val span = offsets.last()
     val plotHeight = 150.dp
     val horizontalInset = 6.dp
-    AxisChart(scale, plotHeight) {
+    AxisChart(scale, plotHeight, priceScale) {
         Canvas(Modifier.fillMaxWidth().height(plotHeight).semantics { contentDescription = description }
             .pointerInput(offsets, select) {
                 detectTapGestures { tap ->
@@ -153,15 +169,16 @@ internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUni
             }) {
             val pad = horizontalInset.toPx()
             val inset = chartAxisInset.toPx()
-            fun xy(index: Int, number: BigDecimal): Offset {
-                val x = if (span == 0f) size.width / 2
-                    else pad + offsets[index] / span * (size.width - 2 * pad)
-                return Offset(x, scale.y(number, size.height, inset))
-            }
+            fun x(index: Int) = if (span == 0f) size.width / 2
+                else pad + offsets[index] / span * (size.width - 2 * pad)
             drawChartGrid(scale)
+            if (activeIndex in points.indices) {
+                val selectedX = x(activeIndex)
+                drawLine(Divider, Offset(selectedX, 0f), Offset(selectedX, size.height), 1.dp.toPx())
+            }
             var previous: Offset? = null
             points.forEachIndexed { index, point ->
-                val here = point.value?.let { xy(index, it) }
+                val here = point.value?.let { Offset(x(index), scale.y(it, size.height, inset)) }
                 if (here != null) {
                     previous?.let {
                         val partial = point.partial || points[index - 1].partial
@@ -171,17 +188,36 @@ internal fun LineChart(points: List<LinePoint>, activeIndex: Int, unit: ChartUni
                 }
                 previous = here
             }
-            points.getOrNull(activeIndex)?.let { point ->
-                point.value?.let { value ->
-                    val position = xy(activeIndex, value)
-                    drawLine(Divider, Offset(position.x, 0f), Offset(position.x, size.height), 1.dp.toPx())
-                    drawCircle(if (point.approximate) Amber else Forest, 4.dp.toPx(), position)
-                }
+            if (priceScale != null) drawPrices(points, priceScale, activeIndex, ::x)
+            val active = points.getOrNull(activeIndex)
+            active?.value?.let { value ->
+                val position = Offset(x(activeIndex), scale.y(value, size.height, inset))
+                drawCircle(if (active.approximate) Amber else Forest, 4.dp.toPx(), position)
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(dateLabel(points.first().date.toString(), short = true), color = Muted)
-            if (span != 0f) Text(dateLabel(points.last().date.toString(), short = true), color = Muted)
+            val style = if (priceScale == null) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall
+            Text(dateLabel(points.first().date.toString(), short = true), color = Muted, style = style)
+            if (span != 0f) Text(dateLabel(points.last().date.toString(), short = true), color = Muted, style = style)
         }
     }
+}
+
+private fun DrawScope.drawPrices(points: List<LinePoint>, scale: ChartScale, activeIndex: Int, x: (Int) -> Float) {
+    val inset = chartAxisInset.toPx()
+    val path = Path()
+    points.forEachIndexed { index, point ->
+        val price = point.pricePercent ?: return@forEachIndexed
+        val position = Offset(x(index), scale.y(price, size.height, inset))
+        if (points.getOrNull(index - 1)?.pricePercent == null) {
+            path.moveTo(position.x, position.y)
+            if (points.getOrNull(index + 1)?.pricePercent == null) drawCircle(priceLineColor, 2.dp.toPx(), position)
+        } else {
+            path.lineTo(position.x, position.y)
+        }
+        if (index == activeIndex) drawCircle(priceLineColor, 5.dp.toPx(), position, style = Stroke(2.dp.toPx()))
+    }
+    // Keep both lines visible when the portfolio nominal stays constant and the curves coincide.
+    val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+    drawPath(path, priceLineColor, style = Stroke(width = 2.dp.toPx(), pathEffect = dash))
 }

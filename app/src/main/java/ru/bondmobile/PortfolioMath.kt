@@ -70,6 +70,7 @@ data class PortfolioPoint(
     val issuesWithResult: Int,
     val issuesTracked: Int,
     val cleanValue: BigDecimal?,
+    val weightedPricePercent: BigDecimal?,
     val positionsWithCleanValue: Int,
     val usesEstimatedCleanPrice: Boolean
 ) {
@@ -125,13 +126,13 @@ internal data class CleanPosition(
     val price: BigDecimal?, val nominal: BigDecimal?, val quantity: Long, val quoteDate: String?,
     val issue: ValuationIssue?, val priceIsEstimated: Boolean = false
 ) {
+    val nominalAmount: BigDecimal? = if (quantity == 0L) BigDecimal.ZERO else nominal?.multiply(quantity.toBigDecimal())
     val cleanAmount: BigDecimal? =
-        if (quantity == 0L) BigDecimal.ZERO else if (price == null || nominal == null) null
-        else price.movePointLeft(2) * nominal * quantity.toBigDecimal()
+        if (quantity == 0L) BigDecimal.ZERO else if (price == null || nominalAmount == null) null
+        else price.movePointLeft(2) * nominalAmount
 
     val premiumAmount: BigDecimal?
-        get() = if (quantity == 0L) BigDecimal.ZERO else
-            cleanAmount?.let { it - requireNotNull(nominal) * quantity.toBigDecimal() }
+        get() = cleanAmount?.let { it - requireNotNull(nominalAmount) }
 }
 
 internal data class ResultExclusion(
@@ -392,6 +393,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
 
             val active = mutableListOf<Holding>()
             var cleanValue = BigDecimal.ZERO
+            var valuedNominal = BigDecimal.ZERO
             var accruedValue = BigDecimal.ZERO
             var result = BigDecimal.ZERO
             var positionsWithCleanValue = 0
@@ -407,6 +409,7 @@ class PortfolioMath(private val portfolio: Portfolio) {
                     active += current
                     current.cleanValue?.let {
                         cleanValue += it
+                        valuedNominal += requireNotNull(current.clean.nominalAmount)
                         positionsWithCleanValue++
                     }
                     current.accruedValue?.let {
@@ -439,6 +442,8 @@ class PortfolioMath(private val portfolio: Portfolio) {
                     issuesWithResult = issuesWithResult,
                     issuesTracked = flows.size,
                     cleanValue = knownCleanValue,
+                    weightedPricePercent = if (valuedNominal.signum() > 0)
+                        cleanValue.movePointRight(2).divide(valuedNominal, 6, RoundingMode.HALF_UP) else null,
                     positionsWithCleanValue = positionsWithCleanValue,
                     usesEstimatedCleanPrice = usesEstimatedCleanPrice
                 )

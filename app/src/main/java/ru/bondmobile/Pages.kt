@@ -57,6 +57,10 @@ import java.time.YearMonth
 
 private fun Quote?.pricePercentLabel(): String = this?.cleanPercent?.let { "${decimalLabel(it)} %" } ?: "—"
 
+private fun PortfolioPoint.weightedPriceLabel(): String = weightedPricePercent?.let {
+    it.setScale(2, RoundingMode.HALF_UP).toPlainString().replace('.', ',') + "\u00a0%"
+} ?: "—"
+
 internal fun signedLabel(number: BigDecimal, format: (BigDecimal) -> String): String {
     val prefix = when (number.signum()) {
         1 -> "+"
@@ -173,6 +177,12 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
                     }
                 }
                 if (now != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Средневзвешенная цена", Modifier.weight(1f), color = Mint,
+                            style = MaterialTheme.typography.bodySmall)
+                        Text(now.weightedPriceLabel(), color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("Отклонение от номинала без НКД", color = Mint, style = MaterialTheme.typography.bodySmall)
                         Text(rubles(total.premium.amount), color = Color.White, style = MaterialTheme.typography.titleMedium)
@@ -358,7 +368,8 @@ private fun HistoryChart(
     val line = remember(visible, showResult) {
         visible.map {
             if (showResult) LinePoint(it.date, it.result, it.resultIsPartial || it.resultUsesEstimatedValuation)
-            else LinePoint(it.date, it.cleanValue, it.cleanValueIsPartial || it.usesEstimatedCleanPrice, it.cleanValueIsPartial)
+            else LinePoint(it.date, it.cleanValue, it.cleanValueIsPartial || it.usesEstimatedCleanPrice,
+                partial = it.cleanValueIsPartial, pricePercent = it.weightedPricePercent)
         }
     }
     val firstKnown = remember(line) { line.indexOfFirst { it.value != null } }
@@ -375,30 +386,38 @@ private fun HistoryChart(
             Text(message, color = Muted)
         } else {
             val activeIndex = selected ?: lastKnown
-            val selectedPoint = visible.getOrNull(activeIndex)
-            val amount = line.getOrNull(activeIndex)?.value
-            Text("${dateLabel(selectedPoint?.date?.toString(), short = true)}  ·  ${rubles(amount)}",
-                style = MaterialTheme.typography.titleMedium)
-            if (showResult && selectedPoint?.resultIsPartial == true) {
+            val selectedPoint = visible[activeIndex]
+            val amount = line[activeIndex].value
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("${dateLabel(selectedPoint.date.toString(), short = true)}  ·  ${rubles(amount)}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (showResult) Ink else if (selectedPoint.cleanValueIsPartial) Amber else Forest)
+                if (!showResult) {
+                    Text("Средневзвешенная цена · ${selectedPoint.weightedPriceLabel()}",
+                        style = MaterialTheme.typography.bodyMedium, color = priceLineColor)
+                }
+            }
+            if (showResult && selectedPoint.resultIsPartial) {
                 DetailLink("Частичный результат · ${selectedPoint.issuesWithResult} из ${selectedPoint.issuesTracked} выпусков", Amber) {
                     openDetails(selectedPoint.date, BreakdownKind.RESULT)
                 }
             }
-            if (!showResult && selectedPoint?.cleanValueIsPartial == true) {
+            if (!showResult && selectedPoint.cleanValueIsPartial) {
                 DetailLink("Частичная стоимость · ${selectedPoint.positionsWithCleanValue} из ${selectedPoint.openPositions} позиций", Amber) {
                     openDetails(selectedPoint.date, BreakdownKind.CLEAN)
                 }
             }
-            if (!showResult && selectedPoint?.usesEstimatedCleanPrice == true) {
+            if (!showResult && selectedPoint.usesEstimatedCleanPrice) {
                 DetailLink("Точка включает расчётную цену", Amber) {
                     openDetails(selectedPoint.date, BreakdownKind.CLEAN)
                 }
             }
-            if (showResult && selectedPoint?.resultUsesEstimatedValuation == true && amount != null) {
+            if (showResult && selectedPoint.resultUsesEstimatedValuation && amount != null) {
                 Text("Точка включает расчётную стоимость", color = Amber, style = MaterialTheme.typography.bodySmall)
             }
-            LineChart(line, activeIndex, ChartUnit.RUBLES,
-                "График ${if (showResult) "финансового результата" else "стоимости портфеля без НКД"}") { selected = it }
+            val description = if (showResult) "График финансового результата"
+                else "График стоимости портфеля без НКД в рублях и средневзвешенной цены в процентах"
+            LineChart(line, activeIndex, ChartUnit.RUBLES, description) { selected = it }
         }
         ChartPeriodPicker(range) { range = it }
         if (!showResult && firstKnown >= 0 && lastKnown > firstKnown) {
