@@ -144,7 +144,7 @@ internal data class ResultExclusion(
 
 private data class ValuationSnapshot(val date: LocalDate, val holdings: List<Holding>)
 
-private val Payment.affectsNominal: Boolean
+internal val Payment.affectsNominal: Boolean
     get() = kind == PaymentKind.AMORTIZATION || kind == PaymentKind.PRINCIPAL
 
 data class PaymentEstimate(val units: Long?, val amount: BigDecimal?)
@@ -226,6 +226,16 @@ class PortfolioMath(private val portfolio: Portfolio) {
             trades[payment.isin].orEmpty().any { rows -> rows.any { (it.settlement ?: it.date) <= cutoff } } &&
                 estimate(payment).units != 0L
         }
+    }
+
+    internal fun currentCoupon(bond: Bond, today: String): CurrentCoupon {
+        val kind = bond.couponKind
+        val rate = couponRate(bond, today)
+        val published = CurrentCoupon(kind, rate)
+        if (kind != CouponKind.OTHER || rate == null) return published
+        val nominal = remainingNominal(bond, today) ?: return published
+        val through = matchingCouponHorizon(bond, today, rate, nominal, payments[bond.isin].orEmpty()) ?: return published
+        return CurrentCoupon(CouponKind.INFERRED_FIXED, rate, through)
     }
 
     internal fun couponRate(bond: Bond, today: String): BigDecimal? {

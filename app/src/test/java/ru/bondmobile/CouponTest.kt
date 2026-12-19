@@ -28,6 +28,71 @@ class CouponTest {
         quotes = listOf(Quote(fixed.isin, buy.date, "99", "1000", "1"),
             Quote(floating.isin, buy.date, null, "500", null)), accounts = listOf(defaultPortfolio, reserve))
 
+    private val amortizing = fixed.copy(coupon = CouponTerms(bondType = "Амортизируемая облигация",
+        rate = "12.5", paymentDate = date))
+    private val first = Payment("first", fixed.isin, PaymentKind.COUPON, date, null, "10.27", "2026-02-10")
+    private val second = first.copy(id = "second", periodStart = date, date = "2026-04-12", amountPerBond = "8.49")
+    private val third = first.copy(id = "third", periodStart = second.date, date = "2026-05-10", amountPerBond = "7.67")
+    private val fourth = first.copy(id = "fourth", periodStart = third.date, date = "2026-06-09", amountPerBond = null)
+    private val principal = Payment("principal", fixed.isin, PaymentKind.AMORTIZATION, date, null, "200")
+    private val schedule = listOf(principal, third, first, second, fourth)
+    private val portfolio = data.copy(bonds = listOf(amortizing, floating), payments = schedule)
+
+    private fun classify(events: List<Payment>, bond: Bond = amortizing) =
+        PortfolioMath(portfolio.copy(payments = events)).currentCoupon(bond, today.toString())
+
+    @Test
+    fun infersFixedFromConsecutiveKnownCouponsAndUsesTheBalanceBeforeAmortization() {
+        val dashboard = Dashboard(portfolio, today)
+        val coupon = dashboard.currentCoupon(amortizing)
+        assertEquals(CouponKind.INFERRED_FIXED, coupon.kind)
+        assertEquals(third.date, coupon.matchedThrough)
+        assertEquals("12.5", coupon.rate.toString())
+        assertEquals(1, dashboard.coupons.inferredCount)
+        assertEquals("80.00", dashboard.coupons.fixedShare.toString())
+        assertEquals("20.00", dashboard.coupons.floatingShare.toString())
+        assertNull(dashboard.coupons.otherShare)
+        assertEquals("13.20", dashboard.coupons.averageRate.toString())
+        assertEquals(0, Dashboard(portfolio, today, reserve.id).coupons.inferredCount)
+        assertEquals(CouponKind.OTHER, Dashboard(portfolio, LocalDate.parse(date)).currentCoupon(amortizing).kind)
+    }
+
+    @Test
+    fun keepsPublishedTypesAndBenchmarkAheadOfCalendarInference() {
+        assertEquals(CouponKind.FIXED, classify(schedule, fixed).kind)
+        fun withTerms(terms: CouponTerms) = classify(schedule, amortizing.copy(coupon = terms)).kind
+        val terms = amortizing.coupon!!
+        assertEquals(CouponKind.FLOATING, withTerms(terms.copy(benchmark = "RUONIA")))
+        assertEquals(CouponKind.FLOATING, withTerms(terms.copy(bondType = "Облигация с плавающим купоном")))
+        assertEquals(CouponKind.OTHER, withTerms(terms.copy(details = "Переменный купон")))
+        assertEquals(CouponKind.OTHER, withTerms(terms.copy(spread = "1.5")))
+        assertEquals(CouponKind.OTHER, withTerms(terms.copy(rate = null)))
+        assertEquals(CouponKind.OTHER, withTerms(terms.copy(rate = "0")))
+        assertEquals(CouponKind.INFERRED_FIXED, withTerms(terms.copy(bondType = null)))
+    }
+
+    @Test
+    fun rejectsSparseInconsistentOrUnverifiedCashFlows() {
+        val cases = listOf(
+            listOf(first, principal, second),
+            listOf(first, principal, second.copy(amountPerBond = null), third, fourth.copy(amountPerBond = "8.22")),
+            listOf(first, principal, second.copy(periodStart = "2026-03-13"), third),
+            listOf(first.copy(periodStart = null), principal, second, third),
+            listOf(first, principal.copy(amountPerBond = null), second, third),
+            listOf(first, principal.copy(date = "2026-03-13"), second, third),
+            listOf(first, principal, second, third.copy(defaultDueDate = third.date)),
+            listOf(first, principal, second, third.copy(source = "MANUAL")),
+            listOf(first, principal, second, third, fourth.copy(amountPerBond = "8.23"))
+        )
+        for (events in cases) assertEquals(events.toString(), CouponKind.OTHER, classify(events).kind)
+        assertEquals(CouponKind.OTHER, classify(schedule, amortizing.copy(defaultStatus = BondDefaultStatus.DEFAULT)).kind)
+        val noBase = Dashboard(portfolio.copy(quotes = emptyList()), today)
+        assertEquals(CouponKind.OTHER, noBase.currentCoupon(amortizing).kind)
+        val mismatch = Dashboard(portfolio.copy(payments = cases.last()), today).coupons
+        assertEquals("80.00", mismatch.otherShare.toString())
+        assertEquals("13.20", mismatch.averageRate.toString())
+    }
+
     @Test
     fun weightsRatesAndTypesByRemainingNominalEvenWithoutMarketPrices() {
         assertEquals(CouponKind.FIXED, fixed.couponKind)

@@ -82,8 +82,10 @@ internal fun CouponDetailsDialog(data: Dashboard, close: () -> Unit, openBond: (
             if (holding.couponWeight == null) add("Нет положительного остатка номинала для расчёта ставки и долей")
             if (bond.coupon == null) add("Нет условий купона. Обновите данные выпуска.")
             else {
-                if (bond.couponKind == CouponKind.OTHER) add("Другой или неизвестный тип купона")
-                if (data.couponRate(bond) == null) add("Нет ставки на текущий купонный период")
+                val current = data.currentCoupon(bond)
+                if (current.kind == CouponKind.OTHER) add("Другой или неизвестный тип купона")
+                current.matchedThrough?.let { add("${current.kind.label} · по календарю до ${dateLabel(it, true)}") }
+                if (current.rate == null) add("Нет ставки на текущий купонный период")
             }
         }
         if (messages.isEmpty()) null else DetailRow(bond, null, messages)

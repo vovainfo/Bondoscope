@@ -61,11 +61,8 @@ private fun percentLabel(value: BigDecimal?): String = value?.let {
     it.setScale(2, RoundingMode.HALF_UP).toPlainString().replace('.', ',') + "\u00a0%"
 } ?: "—"
 
-private fun Bond.couponTypeLabel() = when (couponKind) {
-    CouponKind.FIXED -> "Фикс"
-    CouponKind.FLOATING -> "Флоатер"
-    CouponKind.OTHER -> coupon?.details ?: coupon?.bondType ?: "Тип купона неизвестен"
-}
+private fun Bond.couponTypeLabel(kind: CouponKind) =
+    if (kind == CouponKind.OTHER) coupon?.typeDescription ?: kind.label else kind.label
 
 private fun Bond.couponFormula(): String? {
     val benchmark = coupon?.benchmark ?: return null
@@ -75,9 +72,9 @@ private fun Bond.couponFormula(): String? {
     return "$benchmark $sign ${decimalLabel(spread.abs().toPlainString())} п.п."
 }
 
-private fun Bond.couponLabel(rate: BigDecimal?): String {
-    val value = if (rate != null) "${percentLabel(rate)} годовых" else couponFormula() ?: "ставка неизвестна"
-    return "${couponTypeLabel()} · $value"
+private fun Bond.couponLabel(current: CurrentCoupon): String {
+    val value = current.rate?.let { "${percentLabel(it)} годовых" } ?: couponFormula() ?: "ставка неизвестна"
+    return "${couponTypeLabel(current.kind)} · $value"
 }
 
 @Composable
@@ -109,8 +106,9 @@ private fun CouponSummaryRows(summary: CouponSummary, holdings: List<Holding>, d
             }
             Text(shares.joinToString("  ·  "), color = Mint, style = MaterialTheme.typography.bodySmall)
         }
-        if (summary.rateCount < count || summary.otherShare != null) {
+        if (summary.rateCount < count || summary.otherShare != null || summary.inferredCount > 0) {
             val coverage = buildList {
+                if (summary.inferredCount > 0) add("Расчётных фиксов · ${summary.inferredCount}")
                 if (summary.rateCount == 0) add("Нет данных для расчёта ставки")
                 else if (summary.rateCount < count) add("Ставка по ${summary.rateCount} из $count позиций")
                 if (summary.nominalCount == 0) add("Нет данных о номинале")
@@ -328,7 +326,7 @@ internal fun PortfolioPage(data: Dashboard, refreshProgress: QuoteRefreshProgres
                     }
                     Text("Номинал · ${nominal?.let { "${rubles(it)} / шт." } ?: "—"}",
                         color = Muted, style = MaterialTheme.typography.bodySmall)
-                    Text(h.bond.couponLabel(data.couponRate(h.bond)), color = Forest,
+                    Text(h.bond.couponLabel(data.currentCoupon(h.bond)), color = Forest,
                         style = MaterialTheme.typography.bodyMedium)
                     sortDate?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
                     h.quoteDate?.let {
@@ -687,17 +685,22 @@ internal fun BondDetails(data: Dashboard, bond: Bond, refreshProgress: QuoteRefr
                 holding?.estimatedAccrued?.let { InfoRow("НКД по календарю", rubles(it)) }
                 InfoRow("Цена последней котировки", recent.pricePercentLabel())
                 InfoRow("Непогашенный номинал", rubles(nominal))
-                val rate = data.couponRate(bond)
-                if (bond.couponKind == CouponKind.OTHER) {
-                    Text(bond.couponTypeLabel(), color = Muted)
+                val current = data.currentCoupon(bond)
+                val typeLabel = bond.couponTypeLabel(current.kind)
+                if (current.kind == CouponKind.OTHER) {
+                    Text(typeLabel, color = Muted)
                 } else {
-                    InfoRow("Тип купона", bond.couponTypeLabel())
+                    InfoRow("Тип купона", typeLabel)
                 }
-                InfoRow("Ставка купона, годовых", percentLabel(rate))
+                InfoRow("Ставка купона, годовых", percentLabel(current.rate))
+                current.matchedThrough?.let {
+                    Text("Тип определён по календарю. Суммы купонов по ${dateLabel(it, true)} включительно " +
+                        "совпадают с расчётом по текущей ставке.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
                 val formula = bond.couponFormula()
                 if (formula != null) Text("Формула купона · $formula", color = Forest)
                 else bond.coupon?.benchmark?.let { Text("Базовая ставка · $it", color = Muted) }
-                if (rate != null) InfoRow("Дата выплаты купона", dateLabel(bond.coupon?.paymentDate, true))
+                if (current.rate != null) InfoRow("Дата выплаты купона", dateLabel(bond.coupon?.paymentDate, true))
                 else if (bond.coupon == null) Text("Обновите данные выпуска, чтобы загрузить условия купона.", color = Muted)
                 InfoRow("НКД по последней котировке", rubles(recent?.accrued?.toBigDecimalOrNull()))
                 InfoRow("Дата последней котировки", dateLabel(recent?.date, true))
